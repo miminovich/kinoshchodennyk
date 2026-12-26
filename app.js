@@ -54,6 +54,19 @@ async function tmdb(path, params = {}) {
 }
 
 /* Оцінка IMDb береться з OMDb за номером IMDb. Кешуємо на 14 днів: безкоштовно 1000 запитів на добу. */
+async function omdbProblem(r) {
+  let t = ''; try { t = (await r.json()).Error || ''; } catch { /* без пояснення */ }
+  if (/limit/i.test(t)) return 'Ключ OMDb: вичерпано денний ліміт, оцінки IMDb повернуться завтра.';
+  return 'Ключ OMDb не прийнято. Активуйте його за посиланням у листі від OMDb і перевірте, чи скопійовано повністю.';
+}
+// Порожній рядок: ключ працює.
+async function checkOmdb(key) {
+  try {
+    const r = await fetch('https://www.omdbapi.com/?' + new URLSearchParams({ i: 'tt0111161', apikey: key }));
+    if (r.status === 401) return omdbProblem(r);
+    return r.ok ? '' : 'OMDb зараз не відповідає (код ' + r.status + ').';
+  } catch { return 'Не вдалося зв\'язатися з OMDb.'; }
+}
 const busy = new Map();
 let omdbStop = false;
 function imdb(type, id, imdbId) {
@@ -66,7 +79,7 @@ function imdb(type, id, imdbId) {
       let val = '';
       if (tt) {
         const r = await fetch('https://www.omdbapi.com/?' + new URLSearchParams({ i: tt, apikey: keys.omdb }));
-        if (r.status === 401) { omdbStop = true; toast('OMDb не прийняв ключ або вичерпано денний ліміт. Оцінок IMDb поки не буде.'); return ''; }
+        if (r.status === 401) { if (!omdbStop) { omdbStop = true; toast(await omdbProblem(r)); } return ''; }
         if (!r.ok) return '';
         const j = await r.json();
         if (/^\d/.test(j.imdbRating || '')) val = j.imdbRating;
@@ -96,7 +109,13 @@ const pic = (m, size = 342, badge = false) => `<span class="pic">${m.poster
   ? `<img src="https://image.tmdb.org/t/p/w${size}${esc(m.poster)}" alt="" loading="lazy">` : `<i>${esc(m.t)}</i>`}${badge ? `<span class="badge" data-imdb="${m.type}:${Number(m.id)}"></span>` : ''}</span>`;
 const href = (m) => `#/${m.type}/${Number(m.id)}`;
 const names = (m) => `<b>${esc(m.t)}</b>${m.en ? `<span class="soft">(${esc(m.en)})</span>` : ''}`;
-const card = (m, badge = true) => `<a class="card" href="${href(m)}">${pic(m, 342, badge)}${names(m)}${m.year ? `<span class="mu">${esc(m.year)}${m.type === 'tv' ? ', серіал' : ''}</span>` : ''}</a>`;
+const shown = new Map(); // фільми на екрані: потрібні кнопці-закладці
+const wantLabel = (on) => (on ? 'Прибрати з "Хочу подивитися"' : 'Хочу подивитися');
+const card = (m, badge = true) => {
+  const k = keyOf(m), on = !!db.items[k]?.want;
+  shown.set(k, m);
+  return `<div class="card"><a href="${href(m)}">${pic(m, 342, badge)}${names(m)}${m.year ? `<span class="mu">${esc(m.year)}${m.type === 'tv' ? ', серіал' : ''}</span>` : ''}</a><button class="quick" data-want="${k}" aria-pressed="${on}" aria-label="${esc(wantLabel(on))}: ${esc(m.t)}"><svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24"><path d="M6 4h12v17l-6-4.5L6 21Z"/></svg></button></div>`;
+};
 
 const watcher = new IntersectionObserver((es) => es.forEach((e) => {
   if (!e.isIntersecting) return;
@@ -339,7 +358,7 @@ function viewSeries() {
   const mine = items((i) => i.type === 'tv' && (i.want || seenCount(i)));
   const line = (i) => {
     const n = nextEp(i), s = seenCount(i), t = total(i);
-    return `<a class="day" href="${href(i)}">${pic(i, 154)}<span class="stack grow" style="gap:2px">${names(i)}<span class="${n ? 'ac' : 'mu'}">${!s ? 'Ще не починали' : n ? `Далі: сезон ${n[0]}, серія ${n[1]}` : 'Усе переглянуто'}</span><span class="mu">${s} з ${plural(t, 'серії', 'серій', 'серій')}</span><span class="bar"><i style="width:${t ? Math.round(s / t * 100) : 0}%"></i></span></span></a>`;
+    return `<a class="day" href="${href(i)}">${pic(i, 154)}<span class="stack grow" style="gap:2px">${names(i)}<span class="${n ? 'ac' : 'mu'}">${!s ? 'Ще не починали' : n ? `Далі: сезон ${n[0]}, серія ${n[1]}` : 'Усе переглянуто'}</span>${t ? `<span class="mu">${s} з ${plural(t, 'серії', 'серій', 'серій')}</span>` : ''}<span class="bar"><i style="width:${t ? Math.round(s / t * 100) : 0}%"></i></span></span></a>`;
   };
   const part = (h, a) => (a.length ? `<h2>${h}</h2>${a.map(line).join('')}` : '');
   const go = mine.filter((i) => seenCount(i) && nextEp(i)), plan = mine.filter((i) => !seenCount(i)), done = mine.filter((i) => seenCount(i) && !nextEp(i));
@@ -396,12 +415,20 @@ function validBackup(d) {
 function viewSettings(first = false) {
   drawNav('search');
   app.innerHTML = `${first ? '<h1>Вітаю в Кінощоденнику</h1><p class="soft">Щоб шукати фільми, потрібен безкоштовний ключ TMDB. Для оцінок IMDb потрібен ще ключ OMDb, його можна додати пізніше.</p>' : backBtn + '<h1>Налаштування</h1>'}
-    <form id="kf" class="stack" style="gap:12px;max-width:560px"><label class="stack">Ключ TMDB<input type="password" name="tmdb" autocomplete="off" spellcheck="false" value="${esc(keys.tmdb)}"></label><a href="https://www.themoviedb.org/settings/api" target="_blank" rel="noopener">Отримати ключ TMDB</a>
-    <label class="stack">Ключ OMDb<input type="password" name="omdb" autocomplete="off" spellcheck="false" value="${esc(keys.omdb)}"></label><a href="https://www.omdbapi.com/apikey.aspx" target="_blank" rel="noopener">Отримати ключ OMDb</a>
+    <form id="kf" class="stack" style="gap:12px;max-width:560px"><label class="stack">Ключ TMDB<input type="password" name="tmdb" autocomplete="off" spellcheck="false" value="${esc(keys.tmdb)}"></label><p id="st-tmdb" class="mu" role="status"></p><a href="https://www.themoviedb.org/settings/api" target="_blank" rel="noopener">Отримати ключ TMDB</a>
+    <label class="stack">Ключ OMDb<input type="password" name="omdb" autocomplete="off" spellcheck="false" value="${esc(keys.omdb)}"></label><p id="st-omdb" class="mu" role="status"></p><a href="https://www.omdbapi.com/apikey.aspx" target="_blank" rel="noopener">Отримати ключ OMDb</a>
     <button class="btn p">Зберегти ключі</button><p class="mu">Ключі зберігаються лише в цьому браузері й надсилаються тільки до TMDB та OMDb.</p></form>
     ${first ? '' : `<h2>Резервна копія</h2><p class="mu">Оцінки зберігаються в цьому браузері. Якщо очистити його дані, вони зникнуть, тому час від часу зберігайте копію. Ключі до неї не потрапляють.</p>
     <div class="two" style="max-width:560px"><button class="btn" id="exp">Зберегти копію</button><button class="btn" id="imp">Відновити</button></div><input type="file" id="file" accept="application/json,.json" hidden>`}
     <h2>Про застосунок</h2><p class="mu">Дані та постери: TMDB. Оцінки IMDb: через OMDb.<br><span lang="en">This product uses the TMDB API but is not endorsed or certified by TMDB.</span></p>`;
+  const mark = (id, bad, good) => { const p = $(id); if (!p) return; p.textContent = bad || good; p.style.color = bad ? '#FF9B8F' : 'var(--ok)'; };
+  const status = async () => {
+    const o = keys.omdb;
+    if (keys.tmdb) tmdb('/configuration').then(() => mark('#st-tmdb', '', 'Ключ TMDB працює'), (e) => mark('#st-tmdb', e.message));
+    if (!o) return '';
+    const bad = await checkOmdb(o); mark('#st-omdb', bad, 'Ключ OMDb працює'); return bad;
+  };
+  if (!first) { memo.clear(); status(); }
   $('#kf').onsubmit = async (e) => {
     e.preventDefault();
     const fd = new FormData(e.target), old = keys, b = $('button', e.target);
@@ -411,8 +438,9 @@ function viewSettings(first = false) {
     try {
       await tmdb('/configuration');
       write('kino_keys', keys); navigator.storage?.persist?.();
-      toast('Ключі збережено'); if (first) route(); else location.hash = '#/';
-    } catch (err) { keys = old; toast(err.message); }
+      const bad = await status();
+      if (first || !bad) toast(bad || 'Ключі збережено'); if (first) route(); else if (!bad) location.hash = '#/';
+    } catch (err) { keys = old; mark('#st-tmdb', err.message); }
     b.disabled = false;
   };
   if (first) return;
@@ -454,6 +482,14 @@ function route() {
   if (y) setTimeout(() => { if (alive()) scrollTo(0, y); }, 60);
 }
 addEventListener('hashchange', () => { depth++; route(); });
+document.addEventListener('click', (e) => {
+  const b = e.target.closest('[data-want]'), m = b && shown.get(b.dataset.want);
+  if (!m) return;
+  const { type, id, t, en, year, poster } = m;
+  const on = !!update({ type, id, t, en, year, poster }, (x) => { x.want = !x.want; }).want;
+  app.querySelectorAll(`[data-want="${b.dataset.want}"]`).forEach((x) => { x.setAttribute('aria-pressed', on); x.setAttribute('aria-label', wantLabel(on) + ': ' + t); });
+  toast(on ? 'Додано в "Хочу подивитися"' : 'Прибрано з "Хочу подивитися"');
+});
 document.addEventListener('click', (e) => { if (e.target.closest('[data-back]')) { if (depth) history.back(); else location.replace('#/'); } });
 // Інша вкладка змінила дані: беремо свіжу версію, щоб не затерти.
 addEventListener('storage', (e) => { if (e.key === 'kino_data') { db = read('kino_data', db); route(); } });
