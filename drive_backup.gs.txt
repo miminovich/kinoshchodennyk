@@ -1,0 +1,59 @@
+/* Кінощоденник: резервні копії на Google Drive.
+   Скопіюйте цей текст кнопкою в налаштуваннях застосунку: вона підставить ваш секретний код.
+   Скрипт лише додає та читає копії у своїй папці й нічого не видаляє. */
+
+const SECRET = '__SECRET__';
+const PATH = ['AI', 'Claude', '11 Kinoshchodennyk', '06 Archive', 'Backup'];
+const NAME = /^kinoshchodennyk_\d{8}_[a-z]+_[a-z0-9]{4}\.json$/;
+
+function doPost(e) {
+  let out;
+  const lock = LockService.getScriptLock();
+  try {
+    lock.waitLock(20000);
+    out = handle(JSON.parse(e.postData.contents));
+  } catch (err) {
+    out = { ok: false, error: 'script', detail: String(err && err.message || err) };
+  } finally {
+    lock.releaseLock();
+  }
+  return ContentService.createTextOutput(JSON.stringify(out)).setMimeType(ContentService.MimeType.JSON);
+}
+
+function handle(q) {
+  if (SECRET.length < 32 || q.secret !== SECRET) return { ok: false, error: 'secret' };
+  if (q.action === 'ping') { folder(); return { ok: true, path: PATH.join('/') }; }
+  if (q.action === 'list') return { ok: true, files: names() };
+  if (!NAME.test(q.name)) return { ok: false, error: 'name' };
+  const file = find(q.name);
+  if (q.action === 'get') return file ? { ok: true, data: file.getBlob().getDataAsString('UTF-8') } : { ok: false, error: 'missing' };
+  if (q.action === 'save') {
+    if (typeof q.data !== 'string' || q.data.length > 5e6 || JSON.parse(q.data).v !== 1) return { ok: false, error: 'data' };
+    if (file) file.setContent(q.data); else folder().createFile(q.name, q.data, 'application/json');
+    return { ok: true };
+  }
+  return { ok: false, error: 'action' };
+}
+
+function folder() {
+  let f = DriveApp.getRootFolder();
+  PATH.forEach(function (name) {
+    const it = f.getFoldersByName(name);
+    let next = null;
+    while (it.hasNext() && !next) { const x = it.next(); if (!x.isTrashed()) next = x; }
+    f = next || f.createFolder(name);
+  });
+  return f;
+}
+
+function find(name) {
+  const it = folder().getFilesByName(name);
+  while (it.hasNext()) { const x = it.next(); if (!x.isTrashed()) return x; }
+  return null;
+}
+
+function names() {
+  const it = folder().getFiles(), out = [];
+  while (it.hasNext()) { const x = it.next(); if (!x.isTrashed() && NAME.test(x.getName())) out.push(x.getName()); }
+  return out.sort().reverse().slice(0, 60);
+}
