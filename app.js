@@ -121,7 +121,7 @@ const watcher = new IntersectionObserver((es) => es.forEach((e) => {
   if (!e.isIntersecting) return;
   watcher.unobserve(e.target);
   const [type, id] = e.target.dataset.imdb.split(':');
-  imdb(type, id).then((v) => { if (v) e.target.textContent = 'IMDb ' + num(v); });
+  imdb(type, id).then((v) => { if (v) { e.target.textContent = num(v); e.target.title = 'Оцінка IMDb'; } });
 }), { rootMargin: '100px' });
 const badges = (el = app) => el.querySelectorAll('[data-imdb]:empty').forEach((b) => watcher.observe(b));
 
