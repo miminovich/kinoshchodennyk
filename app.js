@@ -1,7 +1,7 @@
 'use strict';
 /* Кінощоденник. Оцінки, списки та ключі зберігаються лише у цьому браузері (localStorage). */
 
-const VERSION = '18';
+const VERSION = '19';
 const $ = (s, el = document) => el.querySelector(s);
 const app = $('#app'), dlg = $('#dlg');
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -139,7 +139,7 @@ const wantLabel = (on) => (on ? 'Прибрати з "Хочу подивити�
 const card = (m, badge = true, hide = false, note = '') => {
   const k = keyOf(m), on = !!db.items[k]?.want;
   shown.set(k, m);
-  return `<div class="card"><a href="${href(m)}">${pic(m, 342, badge)}${names(m)}${note || m.year ? `<span class="mu">${note ? esc(note) : esc(m.year) + (m.type === 'tv' ? ', серіал' : '')}</span>` : ''}</a><button class="quick" data-want="${k}" aria-pressed="${on}" aria-label="${esc(wantLabel(on))}: ${esc(m.t)}"><svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24"><path d="M6 4h12v17l-6-4.5L6 21Z"/></svg></button>${hide ? `<button class="quick no" data-no="${k}" aria-label="Не цікавить: ${esc(m.t)}"><svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24"><path d="m6 6 12 12M18 6 6 18"/></svg></button>` : ''}</div>`;
+  return `<div class="card"><a href="${href(m)}">${pic(m, 342, badge)}${names(m)}${note || m.year ? `<span class="mu">${note ? esc(note) : esc(m.year) + (m.type === 'tv' ? ', серіал' : '')}</span>` : ''}</a><button class="quick" data-want="${k}" aria-pressed="${on}" aria-label="${esc(wantLabel(on))}: ${esc(m.t)}"><svg aria-hidden="true" width="12" height="16" viewBox="4.5 2.5 15 20"><path d="M6 4h12v17l-6-4.5L6 21Z"/></svg></button>${hide ? `<button class="quick no" data-no="${k}" aria-label="Не цікавить: ${esc(m.t)}"><svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24"><path d="m6 6 12 12M18 6 6 18"/></svg></button>` : ''}</div>`;
 };
 
 const watcher = new IntersectionObserver((es) => es.forEach((e) => {
