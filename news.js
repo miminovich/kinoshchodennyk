@@ -4,7 +4,7 @@
 // Що відстежуємо: вибраних режисерів та акторів, серіали зі щоденника чи планів і фільми з "Хочу подивитися", крім списку "Не цікавить".
 function trackedItems(data) {
   return Object.keys(data.items).map(function (k) { return data.items[k]; }).filter(function (i) {
-    return (i.lists || []).indexOf('lno') < 0 && !i.mute && (i.type === 'tv' || i.want);
+    return (i.lists || []).indexOf('lno') < 0 && !i.mute && !i.drop && (i.type === 'tv' || i.want);
   }).concat((data.people || []).map(function (p) { return { type: 'person', id: p.id, t: p.name }; }));
 }
 function newsPath(i) { return i.type === 'person' ? '/person/' + i.id + '/movie_credits' : i.type === 'tv' ? '/tv/' + i.id : '/movie/' + i.id + '/release_dates'; }
