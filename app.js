@@ -1,7 +1,7 @@
 'use strict';
 /* Кінощоденник. Оцінки, списки та ключі зберігаються лише у цьому браузері (localStorage). */
 
-const VERSION = '15';
+const VERSION = '16';
 const $ = (s, el = document) => el.querySelector(s);
 const app = $('#app'), dlg = $('#dlg');
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -364,12 +364,13 @@ async function viewTitle(type, id, alive) {
     ${text ? `<p class="soft">${esc(text)}</p>` : ''}
     ${crew.length ? `<p class="mu">${type === 'tv' ? 'Автори' : 'Режисура'}: ${crew.slice(0, 3).map(person).join(', ')}</p>` : ''}${cast.length ? `<p class="mu">У ролях: ${cast.map(person).join(', ')}</p>` : ''}
     ${rec.length ? `<h2>Схоже</h2><div class="grid s">${rec.map((x) => card(x, false)).join('')}</div>` : ''}</div>`;
-  let redrawEps = () => {};
+  let redrawEps = () => {}, auto = false; // auto: серії щойно позначила оцінка, а не ви
+  const unAuto = (x) => { if (auto) x.seen = {}; auto = false; };
   const last = en.last_episode_to_air;
   const wholeShow = (x) => { if (type === 'tv') x.seen = Object.fromEntries(m.seasons.filter(([n]) => !last || n <= last.season_number).map(([n, c]) => [n, Array.from({ length: last && n === last.season_number ? last.episode_number : c }, (_, k) => k + 1)])); };
   const again = () => { draw(); redrawEps(); };
   const refuse = () => { undoable(m, toNo, 'Додано в "Не цікавить"', again); again(); };
-  const dropIt = () => { undoable(m, (x) => { x.drop = true; x.want = false; unNo(x); }, 'Перенесено в "Кинуті"', again); again(); };
+  const dropIt = () => { undoable(m, (x) => { unAuto(x); x.drop = true; x.want = false; unNo(x); }, 'Перенесено в "Кинуті"', again); again(); };
   const resume = () => { update(m, (x) => { delete x.drop; if (type === 'movie') x.want = true; }); again(); toast(type === 'movie' ? 'Знову в "Хочу подивитися"' : 'Знову в "Продовжити"'); if (type === 'tv') refreshNews(true); };
   const draw = () => {
     if (!alive()) return;
@@ -380,30 +381,34 @@ async function viewTitle(type, id, alive) {
     $('#sc').textContent = i.score ? i.score + ' з 10' : 'ще немає';
     app.querySelectorAll('[data-n]').forEach((b) => b.setAttribute('aria-pressed', +b.dataset.n === i.score));
     const times = i.again?.length ? ` <span class="mu">(${i.again.length + 1})</span>` : '', b = (id, t) => `<button class="link" id="${id}">${t}</button>`;
-    $('#when').innerHTML = (i.drop ? `<div class="row acts"><span class="mu">Кинув</span>${b('undrop', 'Продовжити')}${type === 'movie' ? b('seen', 'Додивився') : ''}`
-      : i.start ? `<div class="row acts"><span class="mu">Дивлюся</span>${b('seen', 'Додивився')}${b('unstart', 'Ще не почав')}`
+    $('#when').innerHTML = (i.drop ? `<div class="row acts"><span class="mu">Кинув</span>${b('undrop', 'Продовжити')}`
+      : i.start ? `<div class="row acts"><span class="mu">Дивлюся</span>${b('unstart', 'Ще не почав')}`
       : isNo(i) && !watched(i) && !i.drop ? `<div class="row acts"><span class="mu">Не цікавить</span>${b('yes', 'Повернути')}`
       : i.date ? `<div class="row sb"><label class="mu" for="d">Дата перегляду${times}</label><input id="d" type="date" value="${esc(i.date)}" max="${today()}"></div><div class="row acts">${b('more1', 'Ще раз')}${b('nodate', 'Без дати')}${b('nod', 'Прибрати')}`
-      : i.old || i.score ? `<div class="row acts"><span class="mu">${i.old ? 'Бачив раніше' : 'Без дати'}</span>${b('seen', 'Вказати дату')}${i.old ? b('nod', 'Прибрати') : ''}`
-      : `<div class="row acts">${b('seen', type === 'tv' ? 'Бачив усе' : 'Вже бачив')}${b('early', 'Бачив раніше')}${type === 'movie' ? b('start', 'Дивлюся') : ''}${seenCount(i) ? '' : b('no', 'Не цікавить')}`) + `${i.drop || isNo(i) || (type === 'tv' && allSeen(i)) ? '' : b('drop', 'Кинув')}${b('note', i.note ? 'Нотатка' : '+ Нотатка')}</div>${i.note ? `<p class="soft" style="white-space:pre-wrap">${esc(i.note)}</p>` : ''}`;
+      : i.old || i.score ? `<div class="row acts"><span class="mu">Переглянуто, без дати</span>${b('seen', 'Вказати дату')}${i.old ? b('nod', 'Прибрати') : ''}`
+      : `<div class="row acts">${type === 'movie' ? b('start', 'Дивлюся') : ''}${seenCount(i) ? '' : b('no', 'Не цікавить')}`) + `${i.drop || isNo(i) || (type === 'tv' && allSeen(i) && !auto) ? '' : b('drop', 'Кинув')}${b('note', i.note ? 'Нотатка' : '+ Нотатка')}</div>${i.note ? `<p class="soft" style="white-space:pre-wrap">${esc(i.note)}</p>` : ''}`;
     const on = (id, f) => $(id)?.addEventListener('click', f);
-    on('#seen', () => { update(m, (x) => { if (!watched(x)) wholeShow(x); x.date = today(); x.old = false; x.want = false; delete x.drop; unNo(x); }); again(); });
-    on('#early', () => { update(m, (x) => { wholeShow(x); x.old = true; x.want = false; delete x.drop; unNo(x); }); again(); });
+    on('#seen', () => { update(m, (x) => { x.date = today(); x.old = false; }); again(); });
     on('#drop', dropIt); on('#undrop', resume);
     on('#start', () => { startFilm(m, again); again(); }); on('#unstart', () => { update(m, (x) => { delete x.start; x.want = true; }); again(); });
     on('#no', refuse); on('#yes', () => { update(m, unNo); again(); toast('Знову може з\'являтися в добірках'); });
     on('#more1', () => { undoable(m, (x) => { x.again = [...(x.again || []), x.date]; x.date = today(); x.want = false; }, 'Додано ще один перегляд', again); draw(); });
     on('#nodate', () => { undoable(m, (x) => { x.date = ''; x.again = []; x.old = true; }, 'Тепер без дати', again); draw(); });
-    on('#nod', () => { undoable(m, (x) => { if (x.again?.length) { x.date = x.again[x.again.length - 1]; x.again = x.again.slice(0, -1); } else { x.date = ''; x.old = false; x.score = 0; } }, 'Перегляд прибрано', again); draw(); });
+    on('#nod', () => { undoable(m, (x) => { if (x.again?.length) { x.date = x.again[x.again.length - 1]; x.again = x.again.slice(0, -1); } else { unAuto(x); x.date = ''; x.old = false; x.score = 0; } }, 'Перегляд прибрано', again); again(); });
     on('#note', () => ask(`<h2>Нотатка</h2><textarea name="n" rows="5" maxlength="2000" aria-label="Нотатка">${esc(i.note || '')}</textarea><div class="two"><button class="btn" type="button" data-cancel>Скасувати</button><button class="btn p">Зберегти</button></div>`, (fd) => { update(m, (x) => { x.note = fd.get('n').trim(); }); draw(); }));
     $('#d')?.addEventListener('change', (e) => { if (e.target.value) update(m, (x) => { x.date = e.target.value; }); });
   };
   $('#want').onclick = () => { update(m, (x) => { x.want = !x.want; }); draw(); };
   $('#marks').onclick = (e) => {
     const n = +e.target.dataset.n; if (!n) return;
-    if (cur().score === n) undoable(m, (x) => { x.score = 0; }, 'Оцінку прибрано', again);
-    else update(m, (x) => { x.score = n; x.want = false; unNo(x); x.date = x.date || (x.old || x.drop ? '' : today()); });
-    draw();
+    if (cur().score === n) undoable(m, (x) => { unAuto(x); x.score = 0; }, 'Оцінку прибрано', again);
+    else {
+      // Оцінка означає "переглянуто". Якщо в серіалі не позначено жодної серії, позначаємо всі, що вже вийшли.
+      const all = type === 'tv' && !cur().drop && !watched(cur()) && !seenCount(cur());
+      const rate = (x) => { x.score = n; x.want = false; unNo(x); x.date = x.date || (x.old || x.drop ? '' : today()); if (all) wholeShow(x); };
+      if (all) { undoable(m, rate, 'Оцінено, усі серії позначено', () => { auto = false; again(); }); auto = seenCount(cur()) > 0; } else update(m, rate);
+    }
+    again();
   };
   $('#tolist').onclick = () => ask(`<h2>Додати в список</h2>${db.lists.map((l) => `<label class="check"><input type="checkbox" name="l" value="${esc(l.id)}"${cur().lists?.includes(l.id) ? ' checked' : ''}>${esc(l.name)}</label>`).join('')}
     <input type="text" name="new" maxlength="60" placeholder="Новий список" aria-label="Назва нового списку"><div class="two"><button class="btn" type="button" data-cancel>Скасувати</button><button class="btn p">Зберегти</button></div>`, (fd) => {
@@ -522,9 +527,9 @@ function viewDiary() {
     ${year.length ? `<a class="link" style="display:flex;align-items:center" href="#/year/${y}">Підсумки ${y}</a>` : ''}
     ${ask1 ? `<div class="note stack" style="gap:10px"><span>${day(bulk[0])}: ${plural(bulk[1], 'запис', 'записи', 'записів')}. Схоже, це дата перенесення, а не перегляду.</span><div class="two"><button class="btn p" id="bulk">Прибрати дату</button><button class="btn" id="keep">Залишити</button></div></div>` : ''}`
     + all.map(({ i, d }) => { const mo = d.slice(0, 7), h = mo !== last ? `<h2>${monthName(mo)} ${mo.slice(0, 4)}</h2>` : ''; last = mo; return h + dayRow(i, d); }).join('')
-    + (old.length ? `<details><summary>Бачив раніше: ${old.length}</summary><div class="stack" style="gap:16px;padding-top:14px">${old.map((i) => dayRow(i)).join('')}</div></details>` : '')
+    + (old.length ? `<details><summary>Без дати: ${old.length}</summary><div class="stack" style="gap:16px;padding-top:14px">${old.map((i) => dayRow(i)).join('')}</div></details>` : '')
     + (quit.length ? `<details><summary>Кинуті: ${quit.length}</summary><div class="stack" style="gap:16px;padding-top:14px">${quit.map((i) => dayRow(i)).join('')}</div></details>` : '')
-    : '<p class="note">Тут з\'являться переглянуті фільми. Відкрийте картку фільму й поставте оцінку або натисніть "Вже бачив".</p>');
+    : '<p class="note">Тут з\'являться переглянуті фільми. Відкрийте картку фільму й поставте оцінку.</p>');
   $('#keep')?.addEventListener('click', () => { write('kino_keepdate', bulk[0]); viewDiary(); });
   $('#bulk')?.addEventListener('click', () => {
     const list = items((i) => i.date === bulk[0] && !i.again?.length), old1 = structuredClone(list);
