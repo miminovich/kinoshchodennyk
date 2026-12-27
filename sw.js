@@ -1,5 +1,5 @@
 // Кешує лише файли самого застосунку. Запити до TMDB та OMDb сюди не потрапляють.
-const CACHE = 'kino-v22';
+const CACHE = 'kino-v23';
 const SHELL = ['./', 'index.html', 'style.css', 'app.js', 'news.js', 'search.js', 'import.js', 'manifest.webmanifest', 'icons/icon_192.png',
   'fonts/rubik-cyrillic-wght-normal.woff2', 'fonts/rubik-latin-wght-normal.woff2'];
 self.addEventListener('install', (e) => e.waitUntil(caches.open(CACHE).then((c) => c.addAll(SHELL)).then(() => self.skipWaiting())));
