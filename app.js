@@ -1,7 +1,7 @@
 'use strict';
 /* Кінощоденник. Оцінки, списки та ключі зберігаються лише у цьому браузері (localStorage). */
 
-const VERSION = '16';
+const VERSION = '17';
 const $ = (s, el = document) => el.querySelector(s);
 const app = $('#app'), dlg = $('#dlg');
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -643,7 +643,7 @@ function groups() {
 function viewWatch(alive) {
   drawNav('watch');
   if (!keys.tmdb) return viewSettings(true);
-  let all = false, pickNo = 0, seedNo = 0, run = 0, ready = false;
+  let all = false, seedNo = 0, run = 0, ready = false;
   if (!myServices().length) ws.only = false;
   const keep = () => write('kino_watch', { kind: ws.kind, tag: ws.tag, only: ws.only });
   app.innerHTML = `<div class="row"><div class="seg grow" role="group" aria-label="Що показувати"><button data-kind="tv"></button><button data-kind="movie"></button></div><a class="icon" id="bell" href="#/news" aria-label="Новинки">${svg(I.bell)}</a></div>
@@ -669,16 +669,9 @@ function viewWatch(alive) {
     const tags = [...TAGS.map((x) => x[0]), SHORT[k][0]].map((t) => [t, base.filter((i) => tagFits(f(i), t, k)).length]).filter(([t, n]) => n || t === ws.tag).sort((a, b) => b[1] - a[1]);
     const list = base.filter((i) => tagFits(f(i), ws.tag, k));
     if (!g.fresh[k].length) { $('#new').innerHTML = `<h2>${k === 'tv' ? 'Почати нове' : 'Не дивився'}</h2><p class="note">Тут буде те, що ви додали в "Хочу подивитися". Знайдіть щось у <a href="#/search">пошуку</a>.</p>`; return; }
-    let pick = '';
-    if (k === 'movie' && list.length) {
-      const mine = list.filter(onMine), pool1 = [...(mine.length ? mine : list)].sort((a, b) => dayHash(a.id) - dayHash(b.id)), i = pool1[pickNo % pool1.length], imdb1 = ratings[keyOf(i)]?.[0];
-      const genre = TAGS.find((t) => f(i)?.g.some((x) => t.includes(x)))?.[0];
-      pick = `<div class="pick"><a href="${href(i)}">${pic(i, 185)}</a><div class="stack grow"><span class="mu">На сьогодні</span><a href="${href(i)}" class="stack" style="color:var(--ink)">${names(i)}</a><span class="mu">${[genre, long(i), imdb1 ? 'IMDb ' + num(imdb1) : ''].filter(Boolean).join(', ')}</span>${onMine(i) ? '<span class="mu">Є на ваших сервісах</span>' : ''}<div class="row" style="margin-top:6px"><button class="btn p" data-start="${keyOf(i)}">Дивлюся</button>${pool1.length > 1 ? '<button class="btn" data-other>Інший</button>' : ''}</div></div></div>`;
-      if (imdb1 === undefined) imdb(i.type, i.id).then((v) => { if (v && alive() && !all && ws.kind === 'movie') drawNew(groups()); });
-    }
     const chip = (attr, on, t, n = '') => `<button class="chip" ${attr} aria-pressed="${on}">${t}${n ? ` <small>${n}</small>` : ''}</button>`;
     const left = $('#new .slide')?.scrollLeft || 0;
-    $('#new').innerHTML = `${pick}<div class="row sb"><h2>${k === 'tv' ? 'Почати нове' : 'Не дивився'}</h2><span class="mu">${list.length}${list.length < g.fresh[k].length ? ' з ' + g.fresh[k].length : ''}</span></div>
+    $('#new').innerHTML = `<div class="row sb"><h2>${k === 'tv' ? 'Почати нове' : 'Не дивився'}</h2><span class="mu">${list.length}${list.length < g.fresh[k].length ? ' з ' + g.fresh[k].length : ''}</span></div>
       <div class="slide">${chip('data-tag=""', !ws.tag, 'Усі')}${chip('data-only', ws.only, 'Мої сервіси')}${tags.map(([t, n]) => chip(`data-tag="${t}"`, t === ws.tag, t, n)).join('')}${ready ? '' : '<span class="mu" style="line-height:44px">Завантажую жанри...</span>'}</div>
       ${list.length ? `<div class="grid">${(all ? list : list.slice(0, 6)).map((m) => card(m, true, false, [long(m), m.year].filter(Boolean).join(', '))).join('')}</div>${!all && list.length > 6 ? `<button class="btn" data-all>Показати всі ${list.length}</button>` : ''}` : ready ? '<p class="note">За цими фільтрами нічого немає.</p>' : ''}`;
     $('#new .slide').scrollLeft = left; badges($('#new'));
@@ -713,12 +706,10 @@ function viewWatch(alive) {
     if (!$('#cont')) { app.onclick = null; return; }
     const hit = (q) => e.target.closest(q); let b;
     if ((b = hit('[data-kind]'))) { if (ws.kind !== b.dataset.kind) { ws.kind = b.dataset.kind; ws.tag = ''; all = false; ready = false; keep(); draw(); load(); } }
-    else if ((b = hit('[data-tag]'))) { ws.tag = b.dataset.tag; all = false; pickNo = 0; keep(); draw(); }
+    else if ((b = hit('[data-tag]'))) { ws.tag = b.dataset.tag; all = false; keep(); draw(); }
     else if (hit('[data-only]')) { if (!myServices().length) { location.hash = '#/services'; return; } ws.only = !ws.only; all = false; keep(); draw(); }
     else if (hit('[data-all]')) { all = true; drawNew(groups()); }
-    else if (hit('[data-other]')) { pickNo++; drawNew(groups()); }
     else if (hit('[data-more]')) { seedNo += +$('#rec').dataset.step || 1; drawRec(); }
-    else if ((b = hit('[data-start]'))) { startFilm(db.items[b.dataset.start], () => draw(false)); draw(false); scrollTo(0, 0); }
     else if ((b = hit('[data-tick]'))) {
       const i = db.items[b.dataset.tick], id = { type: i.type, id: i.id };
       if (i.type === 'movie') { undoable(id, (x) => { x.date = today(); x.want = false; }, 'Переглянуто. Поставте оцінку', () => route()); location.hash = href(i); return; }
