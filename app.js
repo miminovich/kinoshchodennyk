@@ -1,7 +1,7 @@
 'use strict';
 /* Кінощоденник. Оцінки, списки та ключі зберігаються лише у цьому браузері (localStorage). */
 
-const VERSION = '21';
+const VERSION = '22';
 const $ = (s, el = document) => el.querySelector(s);
 const app = $('#app'), dlg = $('#dlg');
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -305,12 +305,19 @@ function viewSearch() {
     $('#moods').style.display = 'none';
     res.innerHTML = '<p class="mu">Шукаю...</p>';
     try {
-      const r = await tmdb('/search/multi', { query: text, language: 'en-US', include_adult: false });
+      let found = await searchAll(text), near = false;
       if (!alive(n)) return;
-      const people = r.results.filter((x) => x.media_type === 'person').slice(0, 3);
-      const films = r.results.filter((x) => x.media_type === 'movie' || x.media_type === 'tv').map((x) => norm(x));
-      res.innerHTML = (people.length ? `<div class="list">${people.map((p) => `<a class="line" href="#/person/${Number(p.id)}"><span>${esc(p.name)}</span><small class="mu">фільмографія</small></a>`).join('')}</div>` : '')
-        + (films.length ? `<div class="grid">${films.map((m) => card(m)).join('')}</div>` : people.length ? '' : '<p class="note">Нічого не знайдено. Спробуйте оригінальну або англійську назву.</p>');
+      if (!found.length) {
+        res.innerHTML = '<p class="mu">Шукаю схоже...</p>';
+        // Коротка пауза, щоб не шукати схоже на кожну літеру.
+        await new Promise((ok) => setTimeout(ok, 400)); if (!alive(n)) return;
+        found = await searchNear(text); near = found.length > 0;
+        if (!alive(n)) return;
+      }
+      const people = found.filter((x) => x.media_type === 'person').slice(0, 3);
+      const films = found.filter((x) => x.media_type === 'movie' || x.media_type === 'tv').map((x) => norm(x));
+      res.innerHTML = (near ? '<p class="mu">Точного збігу немає. Можливо, ви шукали:</p>' : '') + (people.length ? `<div class="list">${people.map((p) => `<a class="line" href="#/person/${Number(p.id)}"><span>${esc(p.name)}</span><small class="mu">фільмографія</small></a>`).join('')}</div>` : '')
+        + (films.length ? `<div class="grid">${films.map((m) => card(m)).join('')}</div>` : people.length ? '' : '<p class="note">Нічого не знайдено. Перевірте написання або спробуйте оригінальну назву.</p>');
       badges(res);
     } catch (e) { if (alive(n)) res.innerHTML = fail(e); }
   };
