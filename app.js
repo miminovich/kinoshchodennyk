@@ -17,17 +17,30 @@ const write = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); retu
 let db = read('kino_data', { v: 1, items: {}, lists: [] });
 let keys = read('kino_keys', { tmdb: '', omdb: '' });
 let ratings = read('kino_ratings', {}); // "movie:1" -> [оцінка, час]
-const save = () => { if (!write('kino_data', db)) toast('Не вдалося зберегти: сховище браузера заповнене'); };
+const store = () => { if (!write('kino_data', db)) toast('Не вдалося зберегти: сховище браузера заповнене'); };
+const save = () => { store(); soonSync(); };
 const keyOf = (m) => m.type + ':' + m.id;
-const isEmpty = (i) => !i.want && !i.score && !i.date && !(i.lists || []).length && !Object.values(i.seen || {}).some((a) => a.length);
-function update(m, change) {
-  const k = keyOf(m);
-  const it = { lists: [], seen: {}, ...db.items[k], ...m };
+const isEmpty = (i) => !i.want && !i.score && !i.date && !i.old && !i.note && !(i.lists || []).length && !Object.values(i.seen || {}).some((a) => a.length);
+// Мітка видалення потрібна синхронізації, щоб запис не повернувся з іншого пристрою.
+const bury = (k, u = 0) => { db.gone = db.gone || {}; db.gone[k] = Math.max(Date.now(), u + 1); };
+function update(m, change, touch = true) {
+  const k = keyOf(m), old = db.items[k], had = !!old?.want;
+  const it = { lists: [], seen: {}, ...old, ...m };
   change(it);
-  if (isEmpty(it)) delete db.items[k]; else db.items[k] = it;
+  if (touch) it.u = Math.max(Date.now(), (db.gone?.[k] || 0) + 1);
+  if (it.want && !had) it.w = it.w || Date.now(); else if (!it.want) delete it.w;
+  if (isEmpty(it)) { if (old) { delete db.items[k]; bury(k, old.u); } } else db.items[k] = it;
   save();
   return it;
 }
+// Зміна, яку можна скасувати кнопкою в повідомленні.
+function undoable(m, change, text, after = () => {}) {
+  const k = keyOf(m), old = db.items[k] && structuredClone(db.items[k]);
+  update(m, change);
+  toast(text, () => { if (old) db.items[k] = { ...old, u: Date.now() + 1 }; else if (db.items[k]) { bury(k, db.items[k].u); delete db.items[k]; } save(); after(); });
+}
+const watched = (i) => !!(i && (i.date || i.old || i.score));
+const wantList = () => items((i) => i.want).map((i, n) => [i, i.w || n]).sort((a, b) => b[1] - a[1]).map((x) => x[0]);
 const items = (f) => Object.values(db.items).filter(f);
 
 /* ---------- Мережа ---------- */
@@ -46,7 +59,7 @@ async function tmdb(path, params = {}) {
   try {
     r = await fetch(u, opt);
     for (let n = 1; r.status === 429 && n < 4; n++) { await new Promise((ok) => setTimeout(ok, n * 1500)); r = await fetch(u, opt); }
-  } catch { throw new ApiError('Немає зв\'язку з базою фільмів. Перевірте інтернет.'); }
+  } catch { const e = new ApiError('Немає зв\'язку з базою фільмів. Перевірте інтернет.'); e.net = true; throw e; }
   if (r.status === 401) throw new ApiError('TMDB не прийняв ключ. Перевірте його в налаштуваннях.');
   if (r.status === 404) throw new ApiError('Такого запису в базі немає.');
   if (!r.ok) throw new ApiError('База фільмів не відповіла (код ' + r.status + '). Спробуйте ще раз.');
@@ -142,7 +155,11 @@ const I = {
 const TABS = [['search', '#/', 'Пошук'], ['diary', '#/diary', 'Щоденник'], ['series', '#/series', 'Серіали'], ['lists', '#/lists', 'Списки']];
 const drawNav = (on) => { $('#nav').innerHTML = TABS.map(([k, h, l]) => `<a href="${h}" aria-label="${l}" title="${l}"${k === on ? ' aria-current="page"' : ''}>${svg(I[k], k === on ? 2.4 : 1.8)}</a>`).join(''); };
 let toastTimer;
-function toast(t) { $('#toast').textContent = t; clearTimeout(toastTimer); toastTimer = setTimeout(() => { $('#toast').textContent = ''; }, 4000); }
+function toast(t, undo) {
+  const box = $('#toast'); clearTimeout(toastTimer); box.textContent = t;
+  if (undo) { const b = document.createElement('button'); b.textContent = 'Скасувати'; b.onclick = () => { box.textContent = ''; undo(); }; box.append(b); }
+  toastTimer = setTimeout(() => { box.textContent = ''; }, undo ? 7000 : 4000);
+}
 const backBtn = `<button class="icon" data-back aria-label="Назад" style="position:relative;z-index:1">${svg(I.back, 2.4)}</button>`;
 const fail = (e) => `<p class="note">${esc(e instanceof ApiError ? e.message : 'Щось пішло не так. Спробуйте ще раз.')}</p>`;
 
@@ -152,6 +169,56 @@ function ask(html, onSubmit) {
   f.onsubmit = (e) => { e.preventDefault(); if (onSubmit(new FormData(f), f) !== false) dlg.close(); };
   $('[data-cancel]', dlg)?.addEventListener('click', () => dlg.close());
   dlg.showModal();
+}
+
+/* ---------- Мої сервіси, жанри й тривалість ---------- */
+const baseName = (n) => n.replace(/ (Standard |Basic )?with Ads$/i, '');
+const myServices = () => db.prefs?.srv?.[region] || [];
+let facts = read('kino_facts', {}); // "movie:1" -> { g: жанри, rt: хвилини, r: країна, p: сервіси, at }
+async function factsOf(m) {
+  const k = keyOf(m), c = facts[k];
+  if (c && c.r === region && Date.now() - c.at < 3 * 864e5) return c;
+  try {
+    const d = await tmdb(`/${m.type}/${m.id}`, { language: 'en-US', append_to_response: 'watch/providers' }), w = d['watch/providers']?.results?.[region] || {};
+    facts[k] = { g: (d.genres || []).map((g) => g.id), rt: d.runtime || 0, r: region, p: [...new Set([...(w.flatrate || []), ...(w.free || []), ...(w.ads || [])].map((p) => p.provider_id))], at: Date.now() };
+    return facts[k];
+  } catch { return c || null; }
+}
+const loadFacts = async (list, step) => { let n = 0; await pool(list, 6, async (m) => { await factsOf(m); step?.(++n); }); const own = Object.entries(facts).sort((a, b) => b[1].at - a[1].at).slice(0, 800); facts = Object.fromEntries(own); write('kino_facts', facts); };
+const onMine = (m) => { const c = facts[keyOf(m)], my = myServices(); return !!c && c.r === region && c.p.some((p) => my.includes(p)); };
+// Чи пасує збережений фільм до настрою (для списку "Хочу подивитися").
+function fits(m, mood) {
+  const c = facts[keyOf(m)]; if (!c) return false;
+  const has = (...g) => g.some((x) => c.g.includes(x)), tv = m.type === 'tv';
+  return { 'Легке': has(35) && !has(18, 27, 53, 80, 10752), 'Ромком': has(35) && has(10749), 'Комедія': has(35), 'Трилер': has(53) || (tv && has(80)), 'Детектив': has(9648, 80), 'Душевне': has(18) && !has(27, 53, 80), 'До 100 хв': !tv && c.rt > 0 && c.rt <= 100 }[mood];
+}
+
+async function viewServices(alive) {
+  drawNav('search');
+  app.innerHTML = backBtn + '<p class="mu">Завантажую...</p>';
+  let all;
+  try {
+    const [a, b] = await Promise.all(['movie', 'tv'].map((t) => tmdb('/watch/providers/' + t, { watch_region: region, language: 'en-US' })));
+    const map = new Map();
+    for (const p of [...a.results, ...b.results]) {
+      const n = baseName(p.provider_name), x = map.get(n) || { name: n, logo: p.logo_path, ids: new Set(), o: 999 };
+      x.ids.add(p.provider_id); x.o = Math.min(x.o, p.display_priorities?.[region] ?? p.display_priority ?? 999); map.set(n, x);
+    }
+    all = [...map.values()].sort((x, y) => x.o - y.o);
+  } catch (e) { if (alive()) app.innerHTML = backBtn + fail(e); return; }
+  if (!alive()) return;
+  let more = false;
+  const draw = () => {
+    const my = myServices(), on = (p) => [...p.ids].some((x) => my.includes(x)), list = more ? all : all.filter((p, n) => n < 24 || on(p));
+    app.innerHTML = `${backBtn}<h1>Мої сервіси</h1><p class="mu">${esc(country(region))}. Позначте те, на що маєте підписку.</p>
+      <div class="svc">${list.map((p) => `<button data-p="${all.indexOf(p)}" aria-pressed="${on(p)}">${/^\/[\w.-]+$/.test(p.logo || '') ? `<img src="https://image.tmdb.org/t/p/w92${p.logo}" alt="" loading="lazy">` : ''}<span>${esc(p.name)}</span></button>`).join('')}</div>${more || all.length <= list.length ? '' : '<button class="link" id="all">Показати всі</button>'}`;
+    app.querySelectorAll('[data-p]').forEach((b) => { b.onclick = () => {
+      const p = all[+b.dataset.p], cur = myServices(), next = on(p) ? cur.filter((x) => !p.ids.has(x)) : [...cur, ...p.ids];
+      db.prefs = { ...db.prefs, srv: { ...db.prefs?.srv, [region]: next }, u: Date.now() }; save(); b.setAttribute('aria-pressed', on(p));
+    }; });
+    $('#all')?.addEventListener('click', () => { more = true; draw(); });
+  };
+  draw();
 }
 
 /* ---------- Пошук і настрій ---------- */
@@ -165,8 +232,8 @@ const MOODS = [
   ['До 100 хв', { 'with_runtime.gte': 60, 'with_runtime.lte': 100, without_genres: '27' }]
 ];
 const FOR_ME = 'Для мене';
-const home = { mood: 'Ромком', page: {}, q: '' };
-const hidden = (m) => { const i = db.items[keyOf(m)]; return i && (i.date || i.score || i.lists?.includes('lno')); };
+const home = { mood: read('kino_mood', 'Ромком'), only: read('kino_only', false), page: {}, q: '' };
+const hidden = (m) => { const i = db.items[keyOf(m)]; return i && (watched(i) || i.lists?.includes('lno')); };
 
 async function moodFilms(mood) {
   const page = home.page[mood] || 1;
@@ -179,9 +246,13 @@ async function moodFilms(mood) {
       const x = r.results[n]; if (!x) return;
       const m = norm(x, pick[k].type); if (!seen.has(keyOf(m))) { seen.add(keyOf(m)); out.push(m); }
     });
-    return out.filter((m) => !hidden(m)).slice(0, 20);
+    const list = out.filter((m) => !hidden(m));
+    if (!home.only) return list.slice(0, 20);
+    await loadFacts(list.slice(0, 40));
+    return list.filter(onMine).slice(0, 20);
   }
-  const p = MOODS.find((x) => x[0] === mood)[1];
+  const p = { ...MOODS.find((x) => x[0] === mood)[1] };
+  if (home.only) Object.assign(p, { watch_region: region, with_watch_providers: myServices().join('|'), with_watch_monetization_types: 'flatrate|free|ads' });
   const r = await tmdb('/discover/movie', { language: 'en-US', include_adult: false, sort_by: 'popularity.desc', 'vote_count.gte': 500, 'vote_average.gte': 6.5, page, ...p });
   if (page > r.total_pages && r.total_pages) { home.page[mood] = 1; return moodFilms(mood); }
   return r.results.map((x) => norm(x, 'movie')).filter((m) => !hidden(m));
@@ -191,8 +262,10 @@ function viewHome() {
   drawNav('search');
   if (!keys.tmdb) return viewSettings(true);
   const moods = MOODS.map((m) => m[0]);
+  if (!myServices().length) home.only = false;
+  if (!moods.includes(home.mood) && home.mood !== FOR_ME) home.mood = 'Ромком';
   if (items((i) => i.score >= 8).length >= 3) moods.unshift(FOR_ME); else if (home.mood === FOR_ME) home.mood = 'Ромком';
-  app.innerHTML = `<div class="row"><label class="search grow">${svg(I.search, 2.2)}<input id="q" type="search" placeholder="Фільм, серіал або актор" aria-label="Фільм, серіал або актор" autocomplete="off" enterkeyhint="search"></label>
+  app.innerHTML = `<div class="row"><label class="search grow">${svg(I.search, 2.2)}<input id="q" type="search" placeholder="Назва або актор" aria-label="Фільм, серіал або актор" autocomplete="off" enterkeyhint="search"></label>
     <a class="icon" id="bell" href="#/news" aria-label="Новинки">${svg(I.bell)}</a><a class="icon" href="#/settings" aria-label="Налаштування">${svg(I.gear)}</a></div>
     <div class="chips" id="moods">${moods.map((m) => `<button class="chip" data-mood="${m}">${m}</button>`).join('')}</div><section id="res" class="stack" style="gap:16px" aria-live="polite"></section>`;
   drawBell();
@@ -204,12 +277,13 @@ function viewHome() {
     const n = ++run, mood = home.mood;
     $('#moods').hidden = false; $('#moods').style.display = '';
     app.querySelectorAll('[data-mood]').forEach((b) => b.setAttribute('aria-pressed', b.dataset.mood === mood));
-    const head = `<h1>${mood === FOR_ME ? 'За вашими оцінками' : mood + ' на вечір'}</h1>`;
+    write('kino_mood', mood);
+    const head = `<div class="row sb"><h1>${mood === FOR_ME ? 'За вашими оцінками' : mood + ' на вечір'}</h1><button class="chip" data-only aria-pressed="${home.only}">Мої сервіси</button></div>`;
     res.innerHTML = head + '<p class="mu">Шукаю фільми...</p>';
     try {
       const f = await moodFilms(mood);
       if (!alive(n)) return;
-      res.innerHTML = head + (f.length ? `<div class="grid">${f.map((m) => card(m)).join('')}</div>` : '<p class="note">Усе з цієї добірки ви вже бачили.</p>') + '<button class="btn" id="more">Показати інші</button>';
+      res.innerHTML = head + (f.length ? `<div class="grid">${f.map((m) => card(m)).join('')}</div>` : `<p class="note">${home.only ? 'На ваших сервісах тут нічого нового.' : 'Усе з цієї добірки ви вже бачили.'}</p>`) + '<button class="btn" id="more">Показати інші</button>';
       $('#more').onclick = () => { home.page[mood] = (home.page[mood] || 1) + 1; scrollTo(0, 0); showMood(); };
       badges(res);
     } catch (e) { if (alive(n)) res.innerHTML = head + fail(e); }
@@ -228,6 +302,11 @@ function viewHome() {
       badges(res);
     } catch (e) { if (alive(n)) res.innerHTML = fail(e); }
   };
+  res.onclick = (e) => {
+    if (!e.target.closest('[data-only]')) return;
+    if (!myServices().length) { location.hash = '#/services'; return; }
+    home.only = !home.only; write('kino_only', home.only); showMood();
+  };
   const go = () => (home.q ? showSearch() : showMood());
   q.oninput = () => { home.q = q.value.trim(); clearTimeout(timer); timer = setTimeout(() => { if (res.isConnected) go(); }, home.q ? 400 : 0); };
   $('#moods').onclick = (e) => { const b = e.target.closest('[data-mood]'); if (b) { home.mood = b.dataset.mood; showMood(); } };
@@ -243,11 +322,18 @@ async function viewTitle(type, id, alive) {
     [en, uk] = await Promise.all([
       tmdb(`/${type}/${id}`, { language: 'en-US', append_to_response: 'credits,external_ids,recommendations,watch/providers' + (type === 'movie' ? ',release_dates' : '') }),
       tmdb(`/${type}/${id}`, { language: 'uk-UA' })]);
-  } catch (e) { if (alive()) app.innerHTML = backBtn + fail(e); return; }
+  } catch (e) {
+    const own = db.items[type + ':' + id];
+    if (!alive()) return;
+    if (!e.net || !own) { app.innerHTML = backBtn + fail(e); return; }
+    // Без мережі показуємо те, що є в щоденнику.
+    en = { offline: true, id: own.id, original_title: own.t, title: own.en || own.t, original_language: own.en ? '' : 'en', release_date: own.year, poster_path: own.poster, seasons: (own.seasons || []).map((x) => ({ season_number: x[0], episode_count: x[1] })) };
+    uk = { overview: 'Немає мережі: показано лише дані зі щоденника.' };
+  }
   if (!alive()) return;
   const m = norm(en, type);
   if (type === 'tv') m.seasons = seasonsOf(en);
-  if (db.items[keyOf(m)]) update(m, () => {});
+  if (db.items[keyOf(m)] && !en.offline) update(m, () => {}, false);
   const cur = () => db.items[keyOf(m)] || { lists: [], seen: {} };
   const lands = (en.production_countries || []).slice(0, 2).map((c) => country(c.iso_3166_1));
   const genres = (uk.genres || []).slice(0, 2).map((g) => g.name.toLowerCase());
@@ -262,27 +348,41 @@ async function viewTitle(type, id, alive) {
     <div class="two"><button class="btn" id="want"></button><button class="btn" id="tolist"></button></div>
     <section id="where" class="stack" style="gap:10px"></section>
     <div class="row sb"><h2>Моя оцінка</h2><span class="mu" id="sc"></span></div><div class="marks" id="marks">${[1, 2, 3, 4, 5, 6, 7, 8, 9, 10].map((n) => `<button data-n="${n}">${n}</button>`).join('')}</div>
-    <div class="row sb" id="when"></div>${type === 'tv' ? '<section id="eps" class="stack" style="gap:12px"></section>' : ''}
+    <div id="when" class="stack" style="gap:0"></div>${type === 'tv' ? '<section id="eps" class="stack" style="gap:12px"></section>' : ''}
     ${text ? `<p class="soft">${esc(text)}</p>` : ''}
     ${crew.length ? `<p class="mu">${type === 'tv' ? 'Автори' : 'Режисура'}: ${crew.slice(0, 3).map(person).join(', ')}</p>` : ''}${cast.length ? `<p class="mu">У ролях: ${cast.map(person).join(', ')}</p>` : ''}
     ${rec.length ? `<h2>Схоже</h2><div class="grid s">${rec.map((x) => card(x, false)).join('')}</div>` : ''}</div>`;
+  let redrawEps = () => {};
+  const last = en.last_episode_to_air;
+  const wholeShow = (x) => { if (type === 'tv') x.seen = Object.fromEntries(m.seasons.filter(([n]) => !last || n <= last.season_number).map(([n, c]) => [n, Array.from({ length: last && n === last.season_number ? last.episode_number : c }, (_, k) => k + 1)])); };
+  const again = () => { draw(); redrawEps(); };
   const draw = () => {
+    if (!alive()) return;
     const i = cur();
-    $('#want').textContent = i.want ? 'У планах' : 'Хочу подивитися';
-    $('#want').classList.toggle('p', !i.want); $('#want').setAttribute('aria-pressed', !!i.want);
+    $('#want').textContent = i.want ? 'У планах' : watched(i) ? 'Передивитися' : 'Хочу подивитися';
+    $('#want').classList.toggle('p', !i.want && !watched(i)); $('#want').setAttribute('aria-pressed', !!i.want);
     $('#tolist').textContent = i.lists?.length ? 'У списках: ' + i.lists.length : 'У список';
     $('#sc').textContent = i.score ? i.score + ' з 10' : 'ще немає';
     app.querySelectorAll('[data-n]').forEach((b) => b.setAttribute('aria-pressed', +b.dataset.n === i.score));
-    $('#when').innerHTML = i.date ? `<label class="mu" for="d">Дата перегляду</label><span class="row"><input id="d" type="date" value="${esc(i.date)}" max="${today()}"><button class="link" id="nod">Прибрати</button></span>`
-      : '<button class="link" id="seen">Вже бачив</button>';
-    $('#seen')?.addEventListener('click', () => { update(m, (x) => { x.date = today(); x.want = false; }); draw(); });
-    $('#nod')?.addEventListener('click', () => { update(m, (x) => { x.date = ''; x.score = 0; }); draw(); });
+    const times = i.again?.length ? ` <span class="mu">(${i.again.length + 1})</span>` : '', b = (id, t) => `<button class="link" id="${id}">${t}</button>`;
+    $('#when').innerHTML = (i.date ? `<div class="row sb"><label class="mu" for="d">Дата перегляду${times}</label><input id="d" type="date" value="${esc(i.date)}" max="${today()}"></div><div class="row acts">${b('more1', 'Ще раз')}${b('nodate', 'Без дати')}${b('nod', 'Прибрати')}`
+      : i.old || i.score ? `<div class="row acts"><span class="mu">${i.old ? 'Бачив раніше' : 'Без дати'}</span>${b('seen', 'Вказати дату')}${i.old ? b('nod', 'Прибрати') : ''}`
+      : `<div class="row acts">${b('seen', type === 'tv' ? 'Бачив усе' : 'Вже бачив')}${b('early', 'Бачив раніше')}`) + `${b('note', i.note ? 'Нотатка' : '+ Нотатка')}</div>${i.note ? `<p class="soft" style="white-space:pre-wrap">${esc(i.note)}</p>` : ''}`;
+    const on = (id, f) => $(id)?.addEventListener('click', f);
+    on('#seen', () => { update(m, (x) => { if (!watched(x)) wholeShow(x); x.date = today(); x.old = false; x.want = false; }); again(); });
+    on('#early', () => { update(m, (x) => { wholeShow(x); x.old = true; x.want = false; }); again(); });
+    on('#more1', () => { undoable(m, (x) => { x.again = [...(x.again || []), x.date]; x.date = today(); x.want = false; }, 'Додано ще один перегляд', again); draw(); });
+    on('#nodate', () => { undoable(m, (x) => { x.date = ''; x.again = []; x.old = true; }, 'Тепер без дати', again); draw(); });
+    on('#nod', () => { undoable(m, (x) => { if (x.again?.length) { x.date = x.again[x.again.length - 1]; x.again = x.again.slice(0, -1); } else { x.date = ''; x.old = false; x.score = 0; } }, 'Перегляд прибрано', again); draw(); });
+    on('#note', () => ask(`<h2>Нотатка</h2><textarea name="n" rows="5" maxlength="2000" aria-label="Нотатка">${esc(i.note || '')}</textarea><div class="two"><button class="btn" type="button" data-cancel>Скасувати</button><button class="btn p">Зберегти</button></div>`, (fd) => { update(m, (x) => { x.note = fd.get('n').trim(); }); draw(); }));
     $('#d')?.addEventListener('change', (e) => { if (e.target.value) update(m, (x) => { x.date = e.target.value; }); });
   };
   $('#want').onclick = () => { update(m, (x) => { x.want = !x.want; }); draw(); };
   $('#marks').onclick = (e) => {
     const n = +e.target.dataset.n; if (!n) return;
-    update(m, (x) => { if (x.score === n) x.score = 0; else { x.score = n; x.want = false; x.date = x.date || today(); } }); draw();
+    if (cur().score === n) undoable(m, (x) => { x.score = 0; }, 'Оцінку прибрано', again);
+    else update(m, (x) => { x.score = n; x.want = false; x.date = x.date || (x.old ? '' : today()); });
+    draw();
   };
   $('#tolist').onclick = () => ask(`<h2>Додати в список</h2>${db.lists.map((l) => `<label class="check"><input type="checkbox" name="l" value="${esc(l.id)}"${cur().lists?.includes(l.id) ? ' checked' : ''}>${esc(l.name)}</label>`).join('')}
     <input type="text" name="new" maxlength="60" placeholder="Новий список" aria-label="Назва нового списку"><div class="two"><button class="btn" type="button" data-cancel>Скасувати</button><button class="btn p">Зберегти</button></div>`, (fd) => {
@@ -293,7 +393,7 @@ async function viewTitle(type, id, alive) {
   draw();
   imdb(type, id, en.external_ids?.imdb_id).then((v) => { if (alive() && v && $('#im')) $('#im').textContent = 'IMDb ' + num(v); });
   drawWhere(en['watch/providers']?.results || {}, en.release_dates?.results);
-  if (type === 'tv') episodes(m, cur, alive);
+  if (type === 'tv') redrawEps = episodes(m, cur, alive) || redrawEps;
 }
 
 /* Де подивитися: дані JustWatch через TMDB, окремо для кожної країни. */
@@ -339,7 +439,7 @@ function episodes(m, cur, alive) {
     if (!alive() || n !== run) return;
     const i = { ...cur(), seasons: m.seasons }, nx = nextEp(i), seen = i.seen?.[season] || [];
     const list = info.length ? info.map((e) => [e.episode_number, e.name, e.air_date]) : Array.from({ length: m.seasons.find((s) => s[0] === season)[1] }, (_, k) => [k + 1, '', '']);
-    const all = list.every(([e]) => seen.includes(e));
+    const all = seen.length > 0 && list.every(([e, , air]) => seen.includes(e) || (air && air > today()));
     box.innerHTML = `<div class="row sb"><h2>Серії</h2><span class="ac">Переглянуто ${seenCount(i)} з ${plural(total(i), 'серії', 'серій', 'серій')}</span></div>
       <div class="chips">${m.seasons.map(([s]) => `<button class="chip" data-s="${s}" aria-pressed="${s === season}">Сезон ${s}</button>`).join('')}</div>
       <div class="list">${list.map(([e, name, air]) => {
@@ -350,9 +450,13 @@ function episodes(m, cur, alive) {
     box.querySelectorAll('[data-s]').forEach((b) => { b.onclick = () => { season = +b.dataset.s; draw(); }; });
     const set = (f) => { update(m, (x) => { x.seen = { ...x.seen, [season]: f(x.seen?.[season] || []).sort((a, b) => a - b) }; x.want = false; }); draw(); };
     box.querySelectorAll('[data-e]').forEach((b) => { b.onclick = () => { const e = +b.dataset.e; set((a) => (a.includes(e) ? a.filter((y) => y !== e) : [...a, e])); }; });
-    $('#whole').onclick = () => set(() => (all ? [] : list.map(([e]) => e)));
+    $('#whole').onclick = () => {
+      if (!all) return set(() => list.filter(([, , air]) => !air || air <= today()).map(([e]) => e));
+      undoable(m, (x) => { x.seen = { ...x.seen, [season]: [] }; }, 'Позначки сезону знято', draw); draw();
+    };
   };
   draw();
+  return draw;
 }
 
 async function viewPerson(id, alive) {
@@ -367,24 +471,52 @@ async function viewPerson(id, alive) {
       .sort((a, b) => b.vote_count - a.vote_count).map((x) => norm(x)).filter((m) => !seen.has(keyOf(m)) && seen.add(keyOf(m))).slice(0, 40);
     app.innerHTML = `${backBtn}<div class="row sb"><h1>${esc(p.name)}</h1><button class="chip" id="fav"></button></div><div class="grid">${works.map((m) => card(m)).join('')}</div>`;
     const fav = () => { const on = (db.people || []).some((x) => x.id === p.id); $('#fav').textContent = on ? 'У списку' : 'Додати'; $('#fav').setAttribute('aria-pressed', on); };
-    $('#fav').onclick = () => { const a = db.people || []; db.people = a.some((x) => x.id === p.id) ? a.filter((x) => x.id !== p.id) : [...a, { id: p.id, name: p.name }]; save(); fav(); };
+    $('#fav').onclick = () => { const a = db.people || []; if (a.some((x) => x.id === p.id)) { db.people = a.filter((x) => x.id !== p.id); bury('person:' + p.id); } else db.people = [...a, { id: p.id, name: p.name, u: Date.now() + 1 }]; save(); fav(); };
     fav(); badges();
   } catch (e) { if (alive()) app.innerHTML = backBtn + fail(e); }
 }
 
 /* ---------- Щоденник ---------- */
+const viewings = () => items((i) => i.date).flatMap((i) => [i.date, ...(i.again || [])].map((d) => ({ i, d }))).sort((a, b) => b.d.localeCompare(a.d) || a.i.t.localeCompare(b.i.t));
+const monthName = (d) => { const s = new Date(d + '-15T12:00').toLocaleDateString('uk-UA', { month: 'long' }); return s[0].toUpperCase() + s.slice(1); };
+const average = (a) => { const x = a.filter((i) => i.score); return x.length ? num(x.reduce((s, i) => s + i.score, 0) / x.length) : '0'; };
+const dayRow = (i, d) => `<a class="day" href="${href(i)}">${d ? `<span class="num">${+d.slice(8)}</span>` : ''}${pic(i, 154)}<span class="stack grow" style="gap:1px">${names(i)}<span class="mu">${esc(i.year)}${i.type === 'tv' ? ', серіал' : ''}</span></span>${i.score ? `<span class="score">${i.score}</span>` : ''}</a>`;
 function viewDiary() {
   drawNav('diary');
-  const all = items((i) => i.date).sort((a, b) => b.date.localeCompare(a.date) || a.t.localeCompare(b.t));
-  const now = today(), year = all.filter((i) => i.date.startsWith(now.slice(0, 4))), rated = year.filter((i) => i.score);
-  const month = year.filter((i) => i.date.startsWith(now.slice(0, 7))).length;
-  const title = (d) => { const s = new Date(d + '-15T12:00').toLocaleDateString('uk-UA', { month: 'long' }); return s[0].toUpperCase() + s.slice(1) + ' ' + d.slice(0, 4); };
+  const all = viewings(), now = today(), y = now.slice(0, 4), year = all.filter((v) => v.d.startsWith(y)), old = items((i) => !i.date && watched(i)).sort((a, b) => (b.score || 0) - (a.score || 0) || a.t.localeCompare(b.t));
+  // Багато записів з однією датою - це дата перенесення, а не перегляду.
+  const by = {}; all.forEach((v) => { by[v.d] = (by[v.d] || 0) + 1; });
+  const bulk = Object.entries(by).sort((a, b) => b[1] - a[1])[0], ask1 = bulk && bulk[1] >= 10 && read('kino_keepdate', '') !== bulk[0];
   let last = '';
-  app.innerHTML = '<h1>Щоденник</h1>' + (all.length ? `<div class="stats"><div><b class="ac">${year.length}</b>переглядів за рік</div><div><b>${rated.length ? num(rated.reduce((s, i) => s + i.score, 0) / rated.length) : '0'}</b>середня оцінка</div><div><b>${month}</b>цього місяця</div></div>`
-    + all.map((i) => {
-      const mo = i.date.slice(0, 7), h = mo !== last ? `<h2>${title(mo)}</h2>` : ''; last = mo;
-      return `${h}<a class="day" href="${href(i)}"><span class="num">${+i.date.slice(8)}</span>${pic(i, 154)}<span class="stack grow" style="gap:1px">${names(i)}<span class="mu">${esc(i.year)}${i.type === 'tv' ? ', серіал' : ''}</span></span>${i.score ? `<span class="score">${i.score}</span>` : ''}</a>`;
-    }).join('') : '<p class="note">Тут з\'являться переглянуті фільми. Відкрийте картку фільму й поставте оцінку або натисніть "Вже бачив".</p>');
+  app.innerHTML = '<h1>Щоденник</h1>' + (all.length || old.length ? `<div class="stats"><div><b class="ac">${year.length}</b>переглядів за рік</div><div><b>${average([...new Set(year.map((v) => v.i))])}</b>середня оцінка</div><div><b>${year.filter((v) => v.d.startsWith(now.slice(0, 7))).length}</b>цього місяця</div></div>
+    ${year.length ? `<a class="link" style="display:flex;align-items:center" href="#/year/${y}">Підсумки ${y}</a>` : ''}
+    ${ask1 ? `<div class="note stack" style="gap:10px"><span>${day(bulk[0])}: ${plural(bulk[1], 'запис', 'записи', 'записів')}. Схоже, це дата перенесення, а не перегляду.</span><div class="two"><button class="btn p" id="bulk">Прибрати дату</button><button class="btn" id="keep">Залишити</button></div></div>` : ''}`
+    + all.map(({ i, d }) => { const mo = d.slice(0, 7), h = mo !== last ? `<h2>${monthName(mo)} ${mo.slice(0, 4)}</h2>` : ''; last = mo; return h + dayRow(i, d); }).join('')
+    + (old.length ? `<details><summary>Бачив раніше: ${old.length}</summary><div class="stack" style="gap:16px;padding-top:14px">${old.map((i) => dayRow(i)).join('')}</div></details>` : '')
+    : '<p class="note">Тут з\'являться переглянуті фільми. Відкрийте картку фільму й поставте оцінку або натисніть "Вже бачив".</p>');
+  $('#keep')?.addEventListener('click', () => { write('kino_keepdate', bulk[0]); viewDiary(); });
+  $('#bulk')?.addEventListener('click', () => {
+    const list = items((i) => i.date === bulk[0] && !i.again?.length), old1 = structuredClone(list);
+    list.forEach((i) => { i.date = ''; i.old = true; i.u = Date.now(); }); save(); viewDiary(); scrollTo(0, 0);
+    toast('Дату прибрано, оцінки залишилися', () => { old1.forEach((i) => { db.items[keyOf(i)] = { ...i, u: Date.now() + 1 }; }); save(); if (location.hash === '#/diary') viewDiary(); });
+  });
+}
+async function viewYear(y, alive) {
+  drawNav('diary');
+  const v = viewings().filter((x) => x.d.startsWith(y)), list = [...new Set(v.map((x) => x.i))], months = Array.from({ length: 12 }, (_, n) => v.filter((x) => +x.d.slice(5, 7) === n + 1).length), max = Math.max(1, ...months);
+  const best = list.filter((i) => i.score >= 9).sort((a, b) => b.score - a.score).slice(0, 9);
+  app.innerHTML = `${backBtn}<h1>Підсумки ${esc(y)}</h1><div class="stats"><div><b class="ac">${v.length}</b>переглядів</div><div><b>${average(list)}</b>середня оцінка</div><div><b id="hrs">...</b>годин кіно</div></div>
+    <h2>За місяцями</h2><div class="months">${months.map((n, k) => `<div><b>${n || ''}</b><i style="height:${Math.round(n / max * 90)}px"></i><span>${esc(monthName(y + '-' + String(k + 1).padStart(2, '0')).slice(0, 3))}</span></div>`).join('')}</div>
+    <div id="gen"></div>${best.length ? `<h2>Найкраще</h2><div class="grid">${best.map((m) => card(m, false)).join('')}</div>` : ''}`;
+  await loadFacts(list);
+  if (!alive()) return;
+  $('#hrs').textContent = Math.round(v.reduce((s, x) => s + (x.i.type === 'movie' ? facts[keyOf(x.i)]?.rt || 0 : 0), 0) / 60);
+  try {
+    const g = Object.fromEntries((await Promise.all(['movie', 'tv'].map((t) => tmdb(`/genre/${t}/list`, { language: 'uk-UA' })))).flatMap((r) => r.genres).map((x) => [x.id, x.name])), n = {};
+    list.forEach((i) => (facts[keyOf(i)]?.g || []).forEach((x) => { n[x] = (n[x] || 0) + 1; }));
+    const top = Object.entries(n).filter(([x]) => g[x]).sort((a, b) => b[1] - a[1]).slice(0, 6);
+    if (alive() && top.length) $('#gen').innerHTML = `<h2>Жанри</h2><div class="chips" style="padding-top:12px">${top.map(([x, c]) => `<span class="chip" style="display:flex;align-items:center;gap:8px">${esc(g[x])} <b class="ac">${c}</b></span>`).join('')}</div>`;
+  } catch { /* без жанрів */ }
 }
 
 /* ---------- Новинки ---------- */
@@ -392,7 +524,7 @@ function viewDiary() {
 let news = { at: 0, ev: [], air: {}, seen: [], ...read('kino_news', {}) };
 const saveNews = () => write('kino_news', news);
 const shift = (n) => { const d = new Date(today() + 'T12:00'); d.setDate(d.getDate() + n); return new Date(d - d.getTimezoneOffset() * 60000).toISOString().slice(0, 10); };
-const fresh = () => news.ev.map((e) => ({ ...e, m: db.items[e.type + ':' + e.id] })).filter((e) => e.m && (e.type === 'tv' ? !e.m.seen?.[e.s]?.includes(e.e) : e.m.want));
+const fresh = () => news.ev.map((e) => { const own = db.items[e.type + ':' + e.id]; return { ...e, m: e.by ? (own ? null : e.m) : own }; }).filter((e) => e.m && (e.by || (e.type === 'tv' ? !e.m.seen?.[e.s]?.includes(e.e) : e.m.want))).filter((e, n, a) => a.findIndex((x) => x.key === e.key) === n);
 const released = () => fresh().filter((e) => e.date <= today() && e.date >= shift(-30)).sort((a, b) => b.date.localeCompare(a.date));
 function drawBell() { const b = $('#bell'); if (b) b.classList.toggle('dot', released().some((e) => !news.seen.includes(e.key))); }
 // Наступна непереглянута серія ще не вийшла?
@@ -410,12 +542,12 @@ function refreshNews(force = false) {
     const ev = [], air = {}; let bad = 0, changed = false;
     await pool(list, 6, async (i) => {
       try {
-        const d = await tmdb(newsPath(i), i.type === 'tv' ? { language: 'en-US' } : {});
+        const d = await tmdb(newsPath(i), i.type === 'movie' ? {} : { language: 'en-US' });
         ev.push(...newsFor(i, d, region));
         if (i.type !== 'tv') return;
         const l = d.last_episode_to_air; if (l) air[i.id] = [l.season_number, l.episode_number, d.next_episode_to_air?.air_date || ''];
         const s = seasonsOf(d), cur = db.items[keyOf(i)];
-        if (cur && JSON.stringify(s) !== JSON.stringify(cur.seasons)) { cur.seasons = s; changed = true; }
+        if (cur && s.length && JSON.stringify(s) !== JSON.stringify(cur.seasons)) { cur.seasons = s; changed = true; }
       } catch { bad++; }
     });
     if (bad > list.length / 2) return false;
@@ -429,8 +561,8 @@ function viewNews(alive) {
   drawNav('search');
   const draw = (busyNow) => {
     const out = released(), soon = fresh().filter((e) => e.date > today()).sort((a, b) => a.date.localeCompare(b.date));
-    const row = (e) => `<a class="day" href="${href(e.m)}">${pic(e.m, 154)}<span class="stack grow" style="gap:2px">${names(e.m)}<span class="mu">${newsText(e)}</span></span><span class="${news.seen.includes(e.key) || e.date > today() ? 'mu' : 'ac'}">${e.date === today() ? 'Сьогодні' : day(e.date)}</span></a>`;
-    app.innerHTML = `${backBtn}<h1>Новинки</h1>${busyNow ? '<p class="mu">Оновлюю...</p>' : ''}${out.length ? '<h2>Вийшло</h2>' + out.map(row).join('') : ''}${soon.length ? '<h2>Скоро</h2>' + soon.map(row).join('') : ''}${!out.length && !soon.length && !busyNow ? '<p class="note">Поки нічого нового. Тут з\'являться нові серії ваших серіалів і цифрові релізи фільмів із "Хочу подивитися".</p>' : ''}
+    const row = (e) => `<a class="day" href="${href(e.m)}">${pic(e.m, 154)}<span class="stack grow" style="gap:2px">${names(e.m)}<span class="mu">${esc(newsText(e))}</span></span><span class="${news.seen.includes(e.key) || e.date > today() ? 'mu' : 'ac'}">${e.date === today() ? 'Сьогодні' : day(e.date)}</span></a>`;
+    app.innerHTML = `${backBtn}<h1>Новинки</h1>${busyNow ? '<p class="mu">Оновлюю...</p>' : ''}${out.length ? '<h2>Вийшло</h2>' + out.map(row).join('') : ''}${soon.length ? '<h2>Скоро</h2>' + soon.map(row).join('') : ''}${!out.length && !soon.length && !busyNow ? '<p class="note">Поки нічого нового. Тут з\'являться нові серії ваших серіалів цифрові релізи фільмів із "Хочу подивитися" та нові фільми ваших режисерів.</p>' : ''}
       ${busyNow ? '' : `<button class="btn" id="upd">Оновити</button>${drive.mail ? '' : '<p class="mu">Листи про новинки можна ввімкнути в <a href="#/settings">налаштуваннях</a>.</p>'}`}`;
     $('#upd')?.addEventListener('click', () => load(true));
     if (!busyNow) { news.seen = [...new Set([...news.seen, ...out.map((e) => e.key)])]; saveNews(); }
@@ -443,51 +575,88 @@ function viewNews(alive) {
 /* ---------- Серіали ---------- */
 function viewSeries() {
   drawNav('series');
-  const mine = items((i) => i.type === 'tv' && (i.want || seenCount(i)));
+  const mine = items((i) => i.type === 'tv' && (i.want || seenCount(i) || watched(i)));
   const line = (i) => {
     const n = nextEp(i), s = seenCount(i), t = total(i), w = waits(i);
-    return `<a class="day" href="${href(i)}">${pic(i, 154)}<span class="stack grow" style="gap:2px">${names(i)}<span class="${n ? 'ac' : 'mu'}">${!s ? 'Ще не починали' : w ? (w[2] ? 'Наступна серія: ' + day(w[2]) : 'Чекаємо на нові серії') : n ? `Далі: сезон ${n[0]}, серія ${n[1]}` : 'Усе переглянуто'}</span>${t ? `<span class="mu">${s} з ${plural(t, 'серії', 'серій', 'серій')}</span>` : ''}<span class="bar"><i style="width:${t ? Math.round(s / t * 100) : 0}%"></i></span></span></a>`;
+    return `<a class="day" href="${href(i)}">${pic(i, 154)}<span class="stack grow" style="gap:2px">${names(i)}<span class="${n ? 'ac' : 'mu'}">${!s ? (watched(i) ? 'Серії не позначено' : 'Ще не починали') : w ? (w[2] ? 'Наступна серія: ' + day(w[2]) : 'Чекаємо на нові серії') : n ? `Далі: сезон ${n[0]}, серія ${n[1]}` : 'Усе переглянуто'}</span>${t ? `<span class="mu">${s} з ${plural(t, 'серії', 'серій', 'серій')}</span>` : ''}<span class="bar"><i style="width:${t ? Math.round(s / t * 100) : 0}%"></i></span></span></a>`;
   };
   const part = (h, a) => (a.length ? `<h2>${h}</h2>${a.map(line).join('')}` : '');
-  const go = mine.filter((i) => seenCount(i) && nextEp(i) && !waits(i)), wait = mine.filter((i) => seenCount(i) && waits(i)), plan = mine.filter((i) => !seenCount(i)), done = mine.filter((i) => seenCount(i) && !nextEp(i));
-  app.innerHTML = '<h1>Серіали</h1>' + (mine.length ? part('Дивлюся', go) + part('Чекаю на нові серії', wait) + part('У планах', plan) + part('Завершені', done)
+  const go = mine.filter((i) => seenCount(i) && nextEp(i) && !waits(i)), wait = mine.filter((i) => seenCount(i) && waits(i)), plan = mine.filter((i) => !seenCount(i) && !watched(i)), rated = mine.filter((i) => !seenCount(i) && watched(i)), done = mine.filter((i) => seenCount(i) && !nextEp(i));
+  app.innerHTML = '<h1>Серіали</h1>' + (mine.length ? part('Дивлюся', go) + part('Чекаю на нові серії', wait) + part('У планах', plan) + part('Завершені', done) + part('Оцінені без серій', rated)
     : '<p class="note">Знайдіть серіал у пошуку й позначте першу переглянуту серію. Він з\'явиться тут.</p>');
 }
 
 /* ---------- Списки ---------- */
-function addList(name) { const id = 'l' + Date.now().toString(36) + Math.random().toString(36).slice(2, 5); db.lists.push({ id, name }); save(); return id; }
+function addList(name) { const id = 'l' + Date.now().toString(36) + Math.random().toString(36).slice(2, 5); db.lists.push({ id, name, u: Date.now() }); save(); return id; }
 const nameDialog = (h, val, done) => ask(`<h2>${h}</h2><input type="text" name="n" maxlength="60" required value="${esc(val)}" aria-label="Назва списку"><div class="two"><button class="btn" type="button" data-cancel>Скасувати</button><button class="btn p">Зберегти</button></div>`,
   (fd) => { const n = fd.get('n').trim(); if (!n) return false; done(n); });
 function viewLists() {
   drawNav('lists');
-  const want = items((i) => i.want).reverse();
+  const want = wantList();
   app.innerHTML = `<div class="row sb"><h1>Хочу подивитися</h1><span class="mu">${want.length || ''}</span></div>
-    ${want.length ? `<button class="btn p" id="roll">Обери за мене</button><div class="grid s">${want.slice(0, 6).map((m) => card(m, false)).join('')}</div>${want.length > 6 ? '<a class="link" href="#/list/want">Показати всі</a>' : ''}` : '<p class="note">Список порожній. Натисніть "Хочу подивитися" на картці фільму.</p>'}
+    ${want.length ? `<button class="btn p" id="roll">Обери за мене</button><div class="grid s">${want.slice(0, 6).map((m) => card(m, false)).join('')}</div><a class="link" style="display:flex;align-items:center" href="#/list/want">Усі, настрій і фільтри</a>` : '<p class="note">Список порожній. Натисніть "Хочу подивитися" на картці фільму.</p>'}
     <h2>Мої списки</h2><div class="list">${db.lists.map((l) => `<a class="line" href="#/list/${esc(l.id)}"><span>${esc(l.name)}</span><small class="mu">${items((i) => i.lists?.includes(l.id)).length}</small></a>`).join('')}</div><button class="link" id="add">+ Новий список</button>${db.people?.length ? `<h2>Режисери й актори</h2><div class="list">${db.people.map((p) => `<a class="line" href="#/person/${Number(p.id)}"><span>${esc(p.name)}</span></a>`).join('')}</div>` : ''}`;
   $('#roll')?.addEventListener('click', () => { location.hash = href(want[Math.floor(Math.random() * want.length)]); });
   $('#add').onclick = () => nameDialog('Новий список', '', (n) => { addList(n); viewLists(); });
 }
-function viewList(id) {
+const wf = { mood: '', kind: '', only: false, sort: 'new', ...read('kino_wf', {}) };
+function viewWant(alive) {
   drawNav('lists');
-  const l = id === 'want' ? { name: 'Хочу подивитися' } : db.lists.find((x) => x.id === id);
+  const all = wantList();
+  if (!all.length) { app.innerHTML = `${backBtn}<h1>Хочу подивитися</h1><p class="note">Список порожній. Натисніть "Хочу подивитися" на картці фільму.</p>`; return; }
+  let loading = true, note = '';
+  const rate = (i) => parseFloat(ratings[keyOf(i)]?.[0]) || 0, len = (i) => facts[keyOf(i)]?.rt || 9999;
+  const sorts = { new: ['Нові зверху', null], imdb: ['За IMDb', (a, b) => rate(b) - rate(a)], short: ['Коротші', (a, b) => len(a) - len(b)], year: ['За роком', (a, b) => b.year.localeCompare(a.year)], name: ['За назвою', (a, b) => a.t.localeCompare(b.t)] };
+  const draw = () => {
+    const pre = all.filter((i) => db.items[keyOf(i)]?.want && (!wf.kind || i.type === wf.kind) && (!wf.only || onMine(i)));
+    const moods = MOODS.map((x) => x[0]).filter((x) => x === wf.mood || pre.some((i) => fits(i, x)));
+    let list = pre.filter((i) => !wf.mood || fits(i, wf.mood)); if (sorts[wf.sort]?.[1]) list = [...list].sort(sorts[wf.sort][1]);
+    const chip = (k, v, t) => `<button class="chip" data-f="${k}" data-v="${v}" aria-pressed="${wf[k] === (k === 'only' ? true : v)}">${t}</button>`;
+    app.innerHTML = `<div class="row sb">${backBtn}<select id="sort" aria-label="Порядок">${Object.entries(sorts).map(([k, x]) => `<option value="${k}"${k === wf.sort ? ' selected' : ''}>${x[0]}</option>`).join('')}</select></div>
+      <div class="row sb"><h1>Хочу подивитися</h1><span class="mu">${list.length}${list.length < all.length ? ' з ' + all.length : ''}</span></div>
+      <div class="chips">${chip('kind', 'movie', 'Фільми')}${chip('kind', 'tv', 'Серіали')}${chip('only', '1', 'Мої сервіси')}</div>${moods.length ? `<div class="chips">${moods.map((x) => chip('mood', x, x)).join('')}</div>` : ''}
+      ${loading ? `<p class="mu" id="ld">${note || 'Завантажую жанри...'}</p>` : ''}
+      ${list.length ? `<button class="btn p" id="roll">Обери за мене</button><div class="grid">${list.map((m) => card(m)).join('')}</div>` : loading ? '' : '<p class="note">За цими фільтрами нічого немає.</p>'}`;
+    app.querySelectorAll('[data-f]').forEach((b) => { b.onclick = () => {
+      const k = b.dataset.f;
+      if (k === 'only') { if (!myServices().length) { location.hash = '#/services'; return; } wf.only = !wf.only; } else wf[k] = wf[k] === b.dataset.v ? '' : b.dataset.v;
+      write('kino_wf', wf); draw();
+    }; });
+    $('#sort').onchange = async (e) => {
+      wf.sort = e.target.value; write('kino_wf', wf); draw();
+      if (wf.sort === 'imdb') { await pool(all, 4, (i) => imdb(i.type, i.id)); if (alive()) draw(); }
+    };
+    $('#roll')?.addEventListener('click', () => { location.hash = href(list[Math.floor(Math.random() * list.length)]); });
+    badges();
+  };
+  if (!myServices().length) wf.only = false;
+  draw();
+  loadFacts(all, (n) => { note = `Завантажую жанри: ${n} з ${all.length}`; if (alive() && $('#ld')) $('#ld').textContent = note; }).then(() => { loading = false; if (alive()) draw(); });
+}
+function viewList(id, alive) {
+  if (id === 'want') return viewWant(alive);
+  drawNav('lists');
+  const l = db.lists.find((x) => x.id === id);
   if (!l) { app.innerHTML = backBtn + '<p class="note">Такого списку немає.</p>'; return; }
-  const a = items((i) => (id === 'want' ? i.want : i.lists?.includes(id))).reverse();
-  app.innerHTML = `${backBtn}<h1>${esc(l.name)}</h1>${a.length ? `<div class="grid">${a.map((m) => card(m)).join('')}</div>` : '<p class="note">У списку ще нічого немає.</p>'}${id === 'want' ? '' : '<div class="two"><button class="btn" id="ren">Перейменувати</button><button class="btn" id="del">Видалити список</button></div>'}`;
+  const a = items((i) => i.lists?.includes(id)).reverse();
+  app.innerHTML = `${backBtn}<h1>${esc(l.name)}</h1>${a.length ? `<div class="grid">${a.map((m) => card(m)).join('')}</div>` : '<p class="note">У списку ще нічого немає.</p>'}<div class="two"><button class="btn" id="ren">Перейменувати</button><button class="btn" id="del">Видалити список</button></div>`;
   badges();
-  if (id === 'want') return;
-  $('#ren').onclick = () => nameDialog('Перейменувати', l.name, (n) => { l.name = n; save(); viewList(id); });
+  $('#ren').onclick = () => nameDialog('Перейменувати', l.name, (n) => { l.name = n; l.u = Date.now(); save(); viewList(id, alive); });
   $('#del').onclick = () => ask(`<h2>Видалити "${esc(l.name)}"?</h2><p class="soft">Фільми, оцінки та щоденник залишаться.</p><div class="two"><button class="btn" type="button" data-cancel>Скасувати</button><button class="btn p">Видалити</button></div>`, () => {
-    db.lists = db.lists.filter((x) => x.id !== id);
-    for (const [k, i] of Object.entries(db.items)) { i.lists = (i.lists || []).filter((x) => x !== id); if (isEmpty(i)) delete db.items[k]; }
+    db.lists = db.lists.filter((x) => x.id !== id); bury('list:' + id, l.u);
+    for (const [k, i] of Object.entries(db.items)) if (i.lists?.includes(id)) { i.lists = i.lists.filter((x) => x !== id); i.u = Date.now(); if (isEmpty(i)) { delete db.items[k]; bury(k, i.u); } }
     save(); location.replace('#/lists');
   });
 }
 
 /* ---------- Налаштування ---------- */
+const stampOf = (u) => (Number.isFinite(u) ? u : 0);
 function validBackup(d) {
   if (!d || d.v !== 1 || typeof d.items !== 'object' || !d.items || !Array.isArray(d.lists)) return null;
-  const out = { v: 1, items: {}, lists: d.lists.filter((l) => l && l.id && l.name).map((l) => ({ id: String(l.id).replace(/[^\w]/g, ''), name: String(l.name).slice(0, 60) })),
-    people: (Array.isArray(d.people) ? d.people : []).filter((p) => p && Number.isInteger(p.id)).map((p) => ({ id: p.id, name: String(p.name || '').slice(0, 100) })) };
+  const out = { v: 1, items: {}, lists: d.lists.filter((l) => l && l.id && l.name).map((l) => ({ id: String(l.id).replace(/[^\w]/g, ''), name: String(l.name).slice(0, 60), u: stampOf(l.u) })),
+    people: (Array.isArray(d.people) ? d.people : []).filter((p) => p && Number.isInteger(p.id)).map((p) => ({ id: p.id, name: String(p.name || '').slice(0, 100), u: stampOf(p.u) })),
+    gone: Object.fromEntries(Object.entries(d.gone || {}).filter(([k, v]) => /^(movie|tv|person|list):\w+$/.test(k) && Number.isFinite(v))) };
+  if (d.prefs && typeof d.prefs === 'object') out.prefs = { u: stampOf(d.prefs.u), srv: Object.fromEntries(Object.entries(d.prefs.srv || {}).filter(([k, v]) => /^[A-Z]{2}$/.test(k) && Array.isArray(v)).map(([k, v]) => [k, v.filter(Number.isInteger)])) };
   for (const i of Object.values(d.items)) {
     if (!i || !['movie', 'tv'].includes(i.type) || !Number.isInteger(i.id)) continue;
     const seen = {};
@@ -496,6 +665,8 @@ function validBackup(d) {
       type: i.type, id: i.id, t: String(i.t || ''), en: String(i.en || ''), year: String(i.year || ''), poster: String(i.poster || ''), want: !!i.want,
       score: Number.isInteger(i.score) && i.score >= 1 && i.score <= 10 ? i.score : 0, date: /^\d{4}-\d\d-\d\d$/.test(i.date) ? i.date : '', lists: (Array.isArray(i.lists) ? i.lists : []).map((x) => String(x).replace(/[^\w]/g, '')), seen
     };
+    o.u = stampOf(i.u); if (o.want && i.w) o.w = stampOf(i.w); if (i.old) o.old = true; if (i.note) o.note = String(i.note).slice(0, 2000);
+    if (Array.isArray(i.again) && i.again.length) o.again = i.again.filter((x) => /^\d{4}-\d\d-\d\d$/.test(x));
     if (Array.isArray(i.seasons)) o.seasons = i.seasons.filter((s) => Array.isArray(s) && s.every(Number.isInteger));
     out.items[keyOf(o)] = o;
   }
@@ -504,10 +675,10 @@ function validBackup(d) {
 function viewSettings(first = false) {
   drawNav('search');
   app.innerHTML = `${first ? '<h1>Вітаю в Кінощоденнику</h1><p class="soft">Щоб шукати фільми, потрібен безкоштовний ключ TMDB. Для оцінок IMDb потрібен ще ключ OMDb, його можна додати пізніше.</p>' : backBtn + '<h1>Налаштування</h1>'}
-    <form id="kf" class="stack" style="gap:12px;max-width:560px"><label class="stack">Ключ TMDB<input type="password" name="tmdb" autocomplete="off" spellcheck="false" value="${esc(keys.tmdb)}"></label><p id="st-tmdb" class="mu" role="status"></p><a href="https://www.themoviedb.org/settings/api" target="_blank" rel="noopener">Отримати ключ TMDB</a>
-    <label class="stack">Ключ OMDb<input type="password" name="omdb" autocomplete="off" spellcheck="false" value="${esc(keys.omdb)}"></label><p id="st-omdb" class="mu" role="status"></p><a href="https://www.omdbapi.com/apikey.aspx" target="_blank" rel="noopener">Отримати ключ OMDb</a>
+    <form id="kf" class="stack" style="gap:12px;max-width:560px"><label class="stack">Ключ TMDB<input type="password" name="tmdb" autocomplete="off" spellcheck="false" value="${esc(keys.tmdb)}"></label><p id="st-tmdb" class="mu" role="status"></p><a href="https://www.themoviedb.org/settings/api" target="_blank" rel="noopener" class="link" style="display:flex;align-items:center">Отримати ключ TMDB</a>
+    <label class="stack">Ключ OMDb<input type="password" name="omdb" autocomplete="off" spellcheck="false" value="${esc(keys.omdb)}"></label><p id="st-omdb" class="mu" role="status"></p><a href="https://www.omdbapi.com/apikey.aspx" target="_blank" rel="noopener" class="link" style="display:flex;align-items:center">Отримати ключ OMDb</a>
     <button class="btn p">Зберегти ключі</button><p class="mu">Ключі зберігаються лише в цьому браузері й надсилаються тільки до TMDB та OMDb.</p></form>
-    ${first ? '' : `<section id="drive" class="stack" style="gap:12px;max-width:560px"></section><h2>Перенесення</h2><a class="btn" style="max-width:560px" href="#/import">Перенести з Kinorium</a><h2>Копія у файл</h2><p class="mu">Оцінки зберігаються в цьому браузері. Якщо очистити його дані, вони зникнуть. Ключі до копії не потрапляють.</p>
+    ${first ? '' : `<section id="drive" class="stack" style="gap:12px;max-width:560px"></section><h2>Сервіси</h2><a class="btn" style="max-width:560px" href="#/services">Мої сервіси: ${myServices().length ? 'змінити' : 'вибрати'}</a><h2>Перенесення</h2><a class="btn" style="max-width:560px" href="#/import">Перенести з Kinorium</a><h2>Копія у файл</h2><p class="mu">Оцінки зберігаються в цьому браузері. Якщо очистити його дані, вони зникнуть. Ключі до копії не потрапляють.</p>
     <div class="two" style="max-width:560px"><button class="btn" id="exp">Зберегти копію</button><button class="btn" id="imp">Відновити</button></div><input type="file" id="file" accept="application/json,.json" hidden>`}
     <h2>Про застосунок</h2><p class="mu">Дані та постери: TMDB. Оцінки IMDb: через OMDb. Де подивитися: JustWatch.<br><span lang="en">This product uses the TMDB API but is not endorsed or certified by TMDB.</span></p>`;
   const mark = (id, bad, good) => { const p = $(id); if (!p) return; p.textContent = bad || good; p.style.color = bad ? '#FF9B8F' : 'var(--ok)'; };
@@ -554,42 +725,62 @@ let drive = read('kino_drive', {});
 const saveDrive = () => write('kino_drive', drive);
 const rnd = (n) => Array.from(crypto.getRandomValues(new Uint8Array(n)), (x) => 'abcdefghijklmnopqrstuvwxyz234567'[x % 32]).join('');
 const DRIVE_URL = /^https:\/\/script\.google\.com\/(a\/macros\/[\w.-]+|macros)\/s\/[\w-]+\/exec$/;
-const fileName = () => {
-  if (!drive.device) { drive.device = (/Android|iPhone|iPad|Mobile/i.test(navigator.userAgent) ? 'phone' : 'computer') + '_' + rnd(4); saveDrive(); }
-  return `kinoshchodennyk_${today().replace(/-/g, '')}_${drive.device}.json`;
-};
-async function callDrive(action, more = {}, to = drive) {
+async function callDrive(action, more = {}, to = drive, last = false) {
   let j;
   try {
     // Рядок у тілі надсилається як text/plain: так браузер не робить попереднього запиту, якого Apps Script не розуміє.
-    const r = await fetch(to.url, { method: 'POST', body: JSON.stringify({ secret: to.secret, action, ...more }) });
+    const body = JSON.stringify({ secret: to.secret, action, ...more });
+    const r = await fetch(to.url, { method: 'POST', body, keepalive: last && body.length < 30000 });
     j = await r.json();
   } catch { throw new ApiError('Google Drive не відповів. Перевірте інтернет і що у скрипті вибрано доступ "Усі" (Anyone).'); }
   if (j.ok) return j;
   throw new ApiError(j.error === 'secret' ? 'Секретний код не збігається. Скопіюйте скрипт ще раз і розгорніть нову версію.' : 'Скрипт на Google Drive повернув помилку: ' + (j.detail || j.error));
 }
 const syncMail = (on = true) => callDrive('notify', on ? { on, tmdb: keys.tmdb, region, tz: Intl.DateTimeFormat().resolvedOptions().timeZone, app: location.origin + location.pathname } : { on });
-let backing = false;
-async function backup(manual = false) {
-  if (!drive.on || backing || !Object.keys(db.items).length || (!manual && drive.day === today())) return false;
-  backing = true;
-  try {
-    const day = today();
-    await callDrive('save', { name: fileName(), data: JSON.stringify(db) });
-    drive.day = day; drive.time = Date.now(); drive.error = ''; return true;
-  } catch (e) { if (!drive.error && !manual) toast('Копію на Google Drive не збережено. Подробиці в налаштуваннях.'); drive.error = e.message; return false; } finally { saveDrive(); backing = false; }
+// Синхронізація: скрипт об'єднує дані пристроїв за часом змін і повертає спільну версію.
+let syncing = null, syncTimer = 0, lastSync = 0;
+function soonSync() { if (typeof drive === 'undefined' || !drive.on) return; clearTimeout(syncTimer); syncTimer = setTimeout(() => sync(), 4000); }
+function sync(last = false) {
+  if (!drive.on) return Promise.resolve(false);
+  clearTimeout(syncTimer); syncTimer = 0;
+  if (syncing) { soonSync(); return syncing; }
+  syncing = (async () => {
+    try {
+      const got = validBackup(JSON.parse((await callDrive('sync', { data: JSON.stringify(db), day: today().replace(/-/g, '') }, drive, last)).data));
+      if (!got) throw new ApiError('Скрипт повернув пошкоджені дані.');
+      const before = JSON.stringify([db.items, db.lists, db.people, db.prefs]);
+      db = mergeData(db, got); store();
+      drive.time = lastSync = Date.now(); drive.error = '';
+      if (before !== JSON.stringify([db.items, db.lists, db.people, db.prefs]) && !dlg.open && /^#\/(diary|series|lists|year|list)/.test(location.hash)) { const y = scrollY; route(); scrollTo(0, y); }
+      return true;
+    } catch (e) {
+      if (!drive.error) toast('Google Drive: зміни поки лише на цьому пристрої. Подробиці в налаштуваннях.');
+      drive.error = e instanceof ApiError ? e.message : 'Скрипт повернув пошкоджені дані.'; return false;
+    } finally { saveDrive(); syncing = null; }
+  })();
+  return syncing;
 }
-document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') backup(); });
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'hidden') { if (syncTimer) sync(true); } else if (Date.now() - lastSync > 60000) sync();
+});
 
 function confirmRestore(d) {
-  ask(`<h2>Відновити копію?</h2><p class="soft">У копії: ${plural(Object.keys(d.items).length, 'запис', 'записи', 'записів')}. Зараз у щоденнику: ${Object.keys(db.items).length}. Поточні дані буде замінено.</p><div class="two"><button class="btn" type="button" data-cancel>Скасувати</button><button class="btn p">Замінити</button></div>`, () => { db = d; save(); toast('Копію відновлено'); });
+  ask(`<h2>Відновити копію?</h2><p class="soft">У копії: ${plural(Object.keys(d.items).length, 'запис', 'записи', 'записів')}. Зараз у щоденнику: ${Object.keys(db.items).length}. Поточні дані буде замінено.</p><div class="two"><button class="btn" type="button" data-cancel>Скасувати</button><button class="btn p">Замінити</button></div>`, () => {
+    // Відновлена копія має перемогти дані з інших пристроїв.
+    const old = db, now = Date.now(); db = d; db.gone = { ...old.gone, ...d.gone };
+    for (const i of Object.values(db.items)) i.u = now + 1; for (const x of [...db.lists, ...(db.people || [])]) x.u = now + 1;
+    for (const k of Object.keys(old.items)) if (!db.items[k]) db.gone[k] = now;
+    for (const l of old.lists) if (!db.lists.some((x) => x.id === l.id)) db.gone['list:' + l.id] = now;
+    for (const p of old.people || []) if (!(db.people || []).some((x) => x.id === p.id)) db.gone['person:' + p.id] = now;
+    save(); toast('Копію відновлено');
+  });
 }
 const copy = async (t, ok) => { try { await navigator.clipboard.writeText(t); toast(ok); } catch { ask(`<h2>Скопіюйте текст</h2><textarea readonly rows="8" style="width:100%">${esc(t)}</textarea><button class="btn p">Готово</button>`, () => {}); } };
 
 function drawDrive(note = '') {
   const box = $('#drive'); if (!box) return;
   if (!drive.on) {
-    box.innerHTML = `<h2>Google Drive і нагадування</h2><p class="mu">Щоденна копія та листи про нові серії й цифрові релізи. Один раз налаштуйте свій скрипт Google. Зручніше робити це на комп'ютері.</p>
+    box.innerHTML = `<h2>Google Drive і нагадування</h2><p class="mu">Синхронізація телефону й комп'ютера, щоденні копії та листи про новинки. Один раз налаштуйте свій скрипт Google. Зручніше робити це на комп'ютері.</p>
       <ol class="soft"><li>Скопіюйте скрипт кнопкою нижче.</li><li>Відкрийте <a href="https://script.google.com/home/projects/create" target="_blank" rel="noopener">новий проєкт Apps Script</a>, замініть увесь текст на скопійований і збережіть.</li><li>Deploy, New deployment, тип Web app. Execute as: Me. Who has access: Anyone.</li><li>Підтвердьте доступ і скопіюйте адресу Web app, що закінчується на /exec.</li><li>Вставте її тут.</li></ol>
       <button class="btn" id="gs">Скопіювати скрипт</button><form id="df" class="stack" style="gap:12px"><label class="stack">Адреса скрипта або код підключення з іншого пристрою<input type="password" name="url" autocomplete="off" spellcheck="false" required></label><button class="btn p">Підключити</button></form><p id="dn" role="status" style="color:#FF9B8F">${esc(note)}</p>`;
     $('#gs').onclick = async () => {
@@ -604,37 +795,36 @@ function drawDrive(note = '') {
       b.disabled = true; b.textContent = 'Перевіряю...';
       try {
         const r = await callDrive('ping', {}, { url, secret });
-        drive = { ...drive, url, secret, on: true, path: r.path, day: '', error: '' }; saveDrive();
-        await backup(true); drawDrive(); toast('Google Drive підключено');
+        drive = { ...drive, url, secret, on: true, path: r.path, error: '' }; saveDrive();
+        await sync(); drawDrive(); toast('Google Drive підключено');
       } catch (err) { drawDrive(err.message); }
     };
     return;
   }
-  box.innerHTML = `<h2>Щоденна копія на Google Drive</h2><p class="mu">${drive.time ? 'Остання копія: ' + esc(new Date(drive.time).toLocaleString('uk-UA', { dateStyle: 'long', timeStyle: 'short' })) : 'Копій ще не було: щоденник порожній.'}<br>Папка: ${esc(drive.path)}<br>Копія зберігається раз на день, коли ви відкриваєте застосунок.</p>${drive.error ? `<p style="color:#FF9B8F">${esc(drive.error)}</p>` : ''}
-    <div class="two"><button class="btn" id="dnow">Зберегти зараз</button><button class="btn" id="dget">Відновити з Drive</button></div><button class="link" id="dcode">Скопіювати код для іншого пристрою</button><h2>Нагадування на пошту</h2><p class="mu">Щоранку скрипт перевіряє новинки за останньою копією та надсилає лист, якщо щось вийшло. Для цього ключ TMDB зберігається у вашому скрипті.</p><div class="two"><button class="btn${drive.mail ? '' : ' p'}" id="mon">${drive.mail ? 'Вимкнути листи' : 'Увімкнути листи'}</button><button class="btn" id="mtest"${drive.mail ? '' : ' disabled'}>Тестовий лист</button></div><button class="link" id="doff">Від'єднати Google Drive</button>`;
+  box.innerHTML = `<h2>Google Drive</h2><p class="mu">${drive.time ? 'Синхронізовано: ' + esc(new Date(drive.time).toLocaleString('uk-UA', { dateStyle: 'long', timeStyle: 'short' })) : 'Ще не синхронізовано.'}<br>Папка: ${esc(drive.path)}<br>Зміни надсилаються одразу, за кожен день залишається окрема копія.</p>${drive.error ? `<p style="color:#FF9B8F">${esc(drive.error)}</p>` : ''}
+    <div class="two"><button class="btn" id="dnow">Синхронізувати</button><button class="btn" id="dget">Відновити з Drive</button></div><button class="link" id="dcode">Скопіювати код для іншого пристрою</button><h2>Нагадування на пошту</h2><p class="mu">Щоранку скрипт перевіряє новинки і надсилає лист, якщо вийшла серія, цифровий реліз або фільм вашого режисера. Для цього ключ TMDB зберігається у вашому скрипті.</p><div class="two"><button class="btn${drive.mail ? '' : ' p'}" id="mon">${drive.mail ? 'Вимкнути листи' : 'Увімкнути листи'}</button><button class="btn" id="mtest"${drive.mail ? '' : ' disabled'}>Тестовий лист</button></div><button class="link" id="doff">Від'єднати Google Drive</button>`;
   $('#mon').onclick = async (e) => {
     e.target.disabled = true; const on = !drive.mail;
-    try { if (on) await backup(true); await syncMail(on); drive.mail = on; saveDrive(); toast(on ? 'Листи ввімкнено' : 'Листи вимкнено'); } catch (x) { toast(x.message); }
+    try { if (on) await sync(); await syncMail(on); drive.mail = on; saveDrive(); toast(on ? 'Листи ввімкнено' : 'Листи вимкнено'); } catch (x) { toast(x.message); }
     drawDrive();
   };
   $('#mtest').onclick = async (e) => { e.target.disabled = true; try { await callDrive('test'); toast('Лист надіслано на вашу пошту Google'); } catch (x) { toast(x.message); } if (e.target.isConnected) e.target.disabled = false; };
   $('#dnow').onclick = async (e) => {
-    if (!Object.keys(db.items).length) return toast('Щоденник порожній, копіювати нічого');
-    e.target.disabled = true; const ok = await backup(true); drawDrive(); if (ok) toast('Копію збережено');
+    e.target.disabled = true; const ok = await sync(); drawDrive(); if (ok) toast('Синхронізовано');
   };
   $('#dget').onclick = async (e) => {
     e.target.disabled = true;
     try {
       const { files } = await callDrive('list');
       if (!files.length) toast('На Drive ще немає копій');
-      else ask(`<h2>Яку копію відновити?</h2><div class="list" style="max-height:50vh;overflow:auto">${files.map((f, n) => { const p = f.match(/_(\d{4})(\d\d)(\d\d)_(\w+?)_(\w{4})\.json$/); return `<label class="check"><input type="radio" name="f" value="${esc(f)}"${n ? '' : ' checked'}>${p[3]}.${p[2]}.${p[1]}, ${p[4] === 'phone' ? 'телефон' : 'комп\'ютер'} ${p[5]}</label>`; }).join('')}</div><div class="two"><button class="btn" type="button" data-cancel>Скасувати</button><button class="btn p">Далі</button></div>`, (fd) => {
+      else ask(`<h2>Яку копію відновити?</h2><div class="list" style="max-height:50vh;overflow:auto">${files.map((f, n) => { const p = f.match(/_(\d{4})(\d\d)(\d\d)\.json$/); return `<label class="check"><input type="radio" name="f" value="${esc(f)}"${n ? '' : ' checked'}>${p[3]}.${p[2]}.${p[1]}</label>`; }).join('')}</div><div class="two"><button class="btn" type="button" data-cancel>Скасувати</button><button class="btn p">Далі</button></div>`, (fd) => {
         callDrive('get', { name: fd.get('f') }).then((r) => { const d = validBackup(JSON.parse(r.data)); if (!d) throw new ApiError('Копію пошкоджено'); confirmRestore(d); }).catch((x) => toast(x instanceof ApiError ? x.message : 'Копію пошкоджено'));
       });
     } catch (x) { toast(x.message); }
     if (e.target.isConnected) e.target.disabled = false;
   };
   $('#dcode').onclick = () => copy(drive.url + '#' + drive.secret, 'Код скопійовано. Не показуйте його нікому.');
-  $('#doff').onclick = async () => { if (drive.mail) { try { await syncMail(false); } catch { return toast('Не вдалося вимкнути листи. Спробуйте ще раз.'); } drive.mail = false; } drive.on = false; saveDrive(); drawDrive(); toast('Щоденну копію вимкнено. Файли на Drive залишилися.'); };
+  $('#doff').onclick = async () => { if (drive.mail) { try { await syncMail(false); } catch { return toast('Не вдалося вимкнути листи. Спробуйте ще раз.'); } drive.mail = false; } drive.on = false; saveDrive(); drawDrive(); toast('Google Drive від\'єднано. Файли на Drive залишилися.'); };
 }
 
 /* ---------- Навігація ---------- */
@@ -653,7 +843,9 @@ function route() {
   else if (a === 'diary') viewDiary();
   else if (a === 'series') viewSeries();
   else if (a === 'lists') viewLists();
-  else if (a === 'list' && b) viewList(b);
+  else if (a === 'list' && b) viewList(b, alive);
+  else if (a === 'services') viewServices(alive);
+  else if (a === 'year' && /^\d{4}$/.test(b || '')) viewYear(b, alive);
   else if (a === 'settings') viewSettings();
   else if (a === 'news') viewNews(alive);
   else if (a === 'import') viewImport();
@@ -667,14 +859,15 @@ document.addEventListener('click', (e) => {
   const b = e.target.closest('[data-want]'), m = b && shown.get(b.dataset.want);
   if (!m) return;
   const { type, id, t, en, year, poster } = m;
-  const on = !!update({ type, id, t, en, year, poster }, (x) => { x.want = !x.want; }).want;
-  app.querySelectorAll(`[data-want="${b.dataset.want}"]`).forEach((x) => { x.setAttribute('aria-pressed', on); x.setAttribute('aria-label', wantLabel(on) + ': ' + t); });
-  toast(on ? 'Додано в "Хочу подивитися"' : 'Прибрано з "Хочу подивитися"');
+  const flip = (x) => { x.want = !x.want; }, m1 = { type, id, t, en, year, poster }, had = !!db.items[b.dataset.want]?.want;
+  const paint = () => { const on = !!db.items[b.dataset.want]?.want; app.querySelectorAll(`[data-want="${b.dataset.want}"]`).forEach((x) => { x.setAttribute('aria-pressed', on); x.setAttribute('aria-label', wantLabel(on) + ': ' + t); }); };
+  if (had) undoable(m1, flip, 'Прибрано з "Хочу подивитися"', paint); else { update(m1, flip); toast('Додано в "Хочу подивитися"'); }
+  paint();
 });
 document.addEventListener('click', (e) => { if (e.target.closest('[data-back]')) { if (depth) history.back(); else location.replace('#/'); } });
 // Інша вкладка змінила дані: беремо свіжу версію, щоб не затерти.
 addEventListener('storage', (e) => { if (e.key === 'kino_data') { db = read('kino_data', db); route(); } });
 if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js');
 route();
-backup();
+sync();
 refreshNews();

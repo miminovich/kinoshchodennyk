@@ -124,21 +124,21 @@ function report(rep, films, ppl) {
     });
     for (const f of take) {
       const lists = f.lists.map((t) => {
-        if (t === "Won't Watch") { if (!db.lists.some((l) => l.id === 'lno')) db.lists.push({ id: 'lno', name: 'Не цікавить' }); return 'lno'; }
+        if (t === "Won't Watch") { if (!db.lists.some((l) => l.id === 'lno')) db.lists.push({ id: 'lno', name: 'Не цікавить', u: Date.now() }); return 'lno'; }
         const name = LIST_NAMES[t] || t; return db.lists.find((l) => l.name === name)?.id || addList(name);
       });
       const m = norm(f.hit, f.type); if (f.seasons) m.seasons = f.seasons;
       update(m, (x) => {
-        x.score = x.score || f.score; x.date = x.date || f.date;
+        x.score = x.score || f.score; if (!x.old) x.date = x.date || f.date;
         x.lists = [...new Set([...(x.lists || []), ...lists])];
         x.seen = { ...x.seen }; for (const [s, a] of Object.entries(f.seen)) x.seen[s] = [...new Set([...(x.seen[s] || []), ...a])].sort((a1, b1) => a1 - b1);
-        x.want = !x.score && !x.date && !Object.keys(f.seen).length && (x.want || f.want);
+        x.want = !watched(x) && !Object.keys(f.seen).length && (x.want || f.want); if (x.want && !x.w) x.w = Date.parse(f.at.replace(' ', 'T')) || Date.now();
       });
     }
-    db.people = db.people || []; for (const p of ppl) if (!db.people.some((x) => x.id === p.id)) db.people.push(p);
+    db.people = db.people || []; for (const p of ppl) if (!db.people.some((x) => x.id === p.id)) db.people.push({ ...p, u: Date.now() });
     save();
     const skipped = films.filter((f) => !f.hit);
     rep.innerHTML = `<div class="note">Готово. Перенесено: ${take.length}.${skipped.length ? `<br>Пропущено: ${skipped.map((f) => esc(f.title)).join(', ')}.` : ''}${noSeasons.length ? `<br>Не завантажилися сезони: ${noSeasons.map(esc).join(', ')}. Відкрийте їхні картки.` : ''}</div><div class="two"><a class="btn" href="#/diary">Щоденник</a><a class="btn" href="#/lists">Списки</a></div>`;
-    backup(true); refreshNews(true);
+    sync(); refreshNews(true);
   };
 }

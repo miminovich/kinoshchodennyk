@@ -1,10 +1,11 @@
-/* Кінощоденник: резервні копії на Google Drive та листи про новинки.
+/* Кінощоденник: синхронізація пристроїв, щоденні копії на Google Drive та листи про новинки.
    Скопіюйте цей текст кнопкою в налаштуваннях застосунку: вона підставить ваш секретний код.
    Скрипт лише додає та читає копії у своїй папці й нічого не видаляє. */
 
 const SECRET = '__SECRET__';
 const PATH = ['AI', 'Claude', '11 Kinoshchodennyk', '06 Archive', 'Backup'];
-const NAME = /^kinoshchodennyk_\d{8}_[a-z]+_[a-z0-9]{4}\.json$/;
+const NAME = /^kinoshchodennyk_\d{8}\.json$/;
+const SYNC = 'kinoshchodennyk_sync.json';
 
 function doPost(e) {
   let out;
@@ -26,16 +27,26 @@ function handle(q) {
   if (q.action === 'list') return { ok: true, files: names() };
   if (q.action === 'notify') return setNotify(q);
   if (q.action === 'test') { sendMail('Кінощоденник: тестовий лист', '<p>Нагадування працюють. Нові серії та цифрові релізи перевіряються щоранку.</p>'); return { ok: true }; }
-  if (!NAME.test(q.name)) return { ok: false, error: 'name' };
-  const file = find(q.name);
-  if (q.action === 'get') return file ? { ok: true, data: file.getBlob().getDataAsString('UTF-8') } : { ok: false, error: 'missing' };
-  if (q.action === 'save') {
-    if (typeof q.data !== 'string' || q.data.length > 5e6 || JSON.parse(q.data).v !== 1) return { ok: false, error: 'data' };
-    if (file) file.setContent(q.data); else folder().createFile(q.name, q.data, 'application/json');
-    return { ok: true };
+  if (q.action === 'sync') return sync(q);
+  if (q.action === 'get') {
+    const file = NAME.test(q.name) ? find(q.name) : null;
+    return file ? { ok: true, data: file.getBlob().getDataAsString('UTF-8') } : { ok: false, error: 'missing' };
   }
   return { ok: false, error: 'action' };
 }
+
+function sync(q) {
+  if (typeof q.data !== 'string' || q.data.length > 5e6 || !/^\d{8}$/.test(q.day)) return { ok: false, error: 'data' };
+  const mine = JSON.parse(q.data);
+  if (!mine || mine.v !== 1 || !mine.items || !mine.lists) return { ok: false, error: 'data' };
+  const file = find(SYNC), before = file ? file.getBlob().getDataAsString('UTF-8') : '';
+  const text = JSON.stringify(mergeData(mine, before ? JSON.parse(before) : { v: 1, items: {}, lists: [] }));
+  const daily = 'kinoshchodennyk_' + q.day + '.json', copy = find(daily);
+  if (text !== before) put(file, SYNC, text);
+  if (!copy || text !== before) put(copy, daily, text);
+  return { ok: true, data: text };
+}
+function put(file, name, text) { if (file) file.setContent(text); else folder().createFile(name, text, 'application/json'); }
 
 function folder() {
   let f = DriveApp.getRootFolder();
@@ -74,11 +85,9 @@ function setNotify(q) {
 function daily() {
   const p = PropertiesService.getScriptProperties().getProperties();
   if (!p.TMDB) return;
-  const it = folder().getFiles();
-  let file = null;
-  while (it.hasNext()) { const x = it.next(); if (!x.isTrashed() && NAME.test(x.getName()) && (!file || x.getLastUpdated() > file.getLastUpdated())) file = x; }
+  const file = find(SYNC);
   if (!file) return;
-  const list = trackedItems(JSON.parse(file.getBlob().getDataAsString('UTF-8')));
+  const data = JSON.parse(file.getBlob().getDataAsString('UTF-8')), list = trackedItems(data);
   const day = function (n) { return Utilities.formatDate(new Date(Date.now() + n * 864e5), p.TZ, 'yyyy-MM-dd'); };
   const now = day(0), from = day(-7), old = day(-40);
   const sent = JSON.parse(p.SENT || '{}'), fresh = [];
@@ -90,16 +99,16 @@ function daily() {
     })).forEach(function (r, k) {
       if (r.getResponseCode() !== 200) return;
       newsFor(part[k], JSON.parse(r.getContentText()), p.REGION).forEach(function (e) {
-        if (e.date <= now && e.date >= from && !sent[e.key]) fresh.push({ e: e, i: part[k] });
+        if (e.by && data.items['movie:' + e.id]) return;
+        if (e.date <= now && e.date >= from && !sent[e.key]) { sent[e.key] = now; fresh.push({ e: e, i: e.m || part[k] }); }
       });
     });
   }
   if (!fresh.length) return;
   const html = function (s) { return String(s || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;'); };
   sendMail(fresh.length === 1 ? 'Вийшло: ' + fresh[0].i.t : 'Кінощоденник, новинок: ' + fresh.length, fresh.map(function (x) {
-    return '<p><a href="' + html(p.APP) + '#/' + x.i.type + '/' + Number(x.i.id) + '"><b>' + html(x.i.t) + '</b></a>' + (x.i.en ? ' (' + html(x.i.en) + ')' : '') + '<br>' + newsText(x.e) + ', ' + x.e.date.split('-').reverse().join('.') + '</p>';
+    return '<p><a href="' + html(p.APP) + '#/' + x.i.type + '/' + Number(x.i.id) + '"><b>' + html(x.i.t) + '</b></a>' + (x.i.en ? ' (' + html(x.i.en) + ')' : '') + '<br>' + html(newsText(x.e)) + ', ' + x.e.date.split('-').reverse().join('.') + '</p>';
   }).join(''));
-  fresh.forEach(function (x) { sent[x.e.key] = now; });
   Object.keys(sent).forEach(function (k) { if (sent[k] < old) delete sent[k]; });
   PropertiesService.getScriptProperties().setProperty('SENT', JSON.stringify(sent));
 }
