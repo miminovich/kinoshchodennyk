@@ -1,7 +1,7 @@
 'use strict';
 /* Кінощоденник. Оцінки, списки та ключі зберігаються лише у цьому браузері (localStorage). */
 
-const VERSION = '20';
+const VERSION = '21';
 const $ = (s, el = document) => el.querySelector(s);
 const app = $('#app'), dlg = $('#dlg');
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -250,7 +250,7 @@ const hidden = (m) => { const i = db.items[keyOf(m)]; return i && (watched(i) ||
 async function moodFilms(mood) {
   const page = home.page[mood] || 1;
   if (mood === FOR_ME) {
-    const top = items((i) => i.score >= 8 && !i.drop).sort((a, b) => (b.date || '').localeCompare(a.date || ''));
+    const top = items((i) => i.score >= 8).sort((a, b) => (b.date || '').localeCompare(a.date || ''));
     const pick = Array.from({ length: Math.min(4, top.length) }, (_, n) => top[((page - 1) * 4 + n) % top.length]);
     const res = await Promise.all(pick.map((i) => tmdb(`/${i.type}/${i.id}/recommendations`, { language: 'en-US' }).catch(() => ({ results: [] }))));
     const out = [], seen = new Set();
@@ -276,7 +276,7 @@ function viewSearch() {
   const moods = MOODS.map((m) => m[0]);
   if (!myServices().length) home.only = false;
   if (!moods.includes(home.mood) && home.mood !== FOR_ME) home.mood = 'Ромком';
-  if (items((i) => i.score >= 8 && !i.drop).length >= 3) moods.unshift(FOR_ME); else if (home.mood === FOR_ME) home.mood = 'Ромком';
+  if (items((i) => i.score >= 8).length >= 3) moods.unshift(FOR_ME); else if (home.mood === FOR_ME) home.mood = 'Ромком';
   app.innerHTML = `<div class="row"><label class="search grow">${svg(I.search, 2.2)}<input id="q" type="search" placeholder="Назва або актор" aria-label="Фільм, серіал або актор" autocomplete="off" enterkeyhint="search"></label>
     <a class="icon" id="bell" href="#/news" aria-label="Новинки">${svg(I.bell)}</a><a class="icon" href="#/settings" aria-label="Налаштування">${svg(I.gear)}</a></div>
     <div class="chips" id="moods">${moods.map((m) => `<button class="chip" data-mood="${m}">${m}</button>`).join('')}</div><section id="res" class="stack" style="gap:16px" aria-live="polite"></section>`;
@@ -381,7 +381,7 @@ async function viewTitle(type, id, alive) {
     $('#sc').textContent = i.score ? i.score + ' з 10' : 'ще немає';
     app.querySelectorAll('[data-n]').forEach((b) => b.setAttribute('aria-pressed', +b.dataset.n === i.score));
     const times = i.again?.length ? ` <span class="mu">(${i.again.length + 1})</span>` : '', b = (id, t) => `<button class="link" id="${id}">${t}</button>`;
-    $('#when').innerHTML = (i.drop ? `<div class="row acts"><span class="mu">Кинув</span>${b('undrop', 'Продовжити')}`
+    $('#when').innerHTML = (i.drop ? `<div class="row acts"><span class="mu">Кинув${lastSeen(i) ? ': ' + lastSeen(i) : ''}</span>${b('undrop', 'Продовжити')}`
       : i.start ? `<div class="row acts"><span class="mu">Дивлюся</span>${b('unstart', 'Ще не почав')}`
       : isNo(i) && !watched(i) && !i.drop ? `<div class="row acts"><span class="mu">Не цікавить</span>${b('yes', 'Повернути')}`
       : i.date ? `<div class="row sb"><label class="mu" for="d">Дата перегляду${times}</label><input id="d" type="date" value="${esc(i.date)}" max="${today()}"></div><div class="row acts">${b('more1', 'Ще раз')}${b('nodate', 'Без дати')}${b('nod', 'Прибрати')}`
@@ -405,7 +405,7 @@ async function viewTitle(type, id, alive) {
     else {
       // Оцінка означає "переглянуто". Якщо в серіалі не позначено жодної серії, позначаємо всі, що вже вийшли.
       const all = type === 'tv' && !cur().drop && !watched(cur()) && !seenCount(cur());
-      const rate = (x) => { x.score = n; x.want = false; unNo(x); x.date = x.date || (x.old || x.drop ? '' : today()); if (all) wholeShow(x); };
+      const rate = (x) => { x.score = n; x.want = false; unNo(x); x.date = x.date || (x.old || !kept(x) ? '' : today()); if (all) wholeShow(x); };
       if (all) { undoable(m, rate, 'Оцінено, усі серії позначено', () => { auto = false; again(); }); auto = seenCount(cur()) > 0; } else update(m, rate);
     }
     again();
@@ -451,6 +451,9 @@ const isEnded = (d) => /^(Ended|Canceled)$/.test(d.status || '');
 const seasonsOf = (d) => (d.seasons || []).filter((s) => s.season_number > 0 && s.episode_count).map((s) => [s.season_number, s.episode_count]);
 const day = (d) => d.split('-').reverse().join('.');
 const seenCount = (i) => (i.seasons || []).reduce((s, [n]) => s + (i.seen?.[n]?.length || 0), 0);
+// Кинутий серіал лишається в щоденнику, якщо додивилися хоча б один сезон.
+const kept = (i) => !i.drop || (i.type === 'tv' && (i.seasons || []).some(([n, c]) => c > 0 && (i.seen?.[n]?.length || 0) >= c));
+const lastSeen = (i) => { const s = (i.seasons || []).filter(([n]) => i.seen?.[n]?.length).pop(); return s ? `сезон ${s[0]}, серія ${Math.max(...i.seen[s[0]])}` : ''; };
 const total = (i) => (i.seasons || []).reduce((s, x) => s + x[1], 0);
 function nextEp(i) {
   for (const [n, count] of i.seasons || []) for (let e = 1; e <= count; e++) if (!i.seen?.[n]?.includes(e)) return [n, e];
@@ -512,13 +515,13 @@ async function viewPerson(id, alive) {
 }
 
 /* ---------- Щоденник ---------- */
-const viewings = () => items((i) => i.date && !i.drop).flatMap((i) => [i.date, ...(i.again || [])].map((d) => ({ i, d }))).sort((a, b) => b.d.localeCompare(a.d) || a.i.t.localeCompare(b.i.t));
+const viewings = () => items((i) => i.date && kept(i)).flatMap((i) => [i.date, ...(i.again || [])].map((d) => ({ i, d }))).sort((a, b) => b.d.localeCompare(a.d) || a.i.t.localeCompare(b.i.t));
 const monthName = (d) => { const s = new Date(d + '-15T12:00').toLocaleDateString('uk-UA', { month: 'long' }); return s[0].toUpperCase() + s.slice(1); };
 const average = (a) => { const x = a.filter((i) => i.score); return x.length ? num(x.reduce((s, i) => s + i.score, 0) / x.length) : '0'; };
-const dayRow = (i, d) => `<a class="day" href="${href(i)}">${d ? `<span class="num">${+d.slice(8)}</span>` : ''}${pic(i, 154)}<span class="stack grow" style="gap:1px">${names(i)}<span class="mu">${esc(i.year)}${i.type === 'tv' ? ', серіал' : ''}</span></span>${i.score ? `<span class="score">${i.score}</span>` : ''}</a>`;
+const dayRow = (i, d) => `<a class="day" href="${href(i)}">${d ? `<span class="num">${+d.slice(8)}</span>` : ''}${pic(i, 154)}<span class="stack grow" style="gap:1px">${names(i)}<span class="mu">${esc(i.year)}${i.type === 'tv' ? ', серіал' : ''}${i.drop ? ', кинув' : ''}</span></span>${i.score ? `<span class="score">${i.score}</span>` : ''}</a>`;
 function viewDiary() {
   drawNav('diary');
-  const all = viewings(), now = today(), y = now.slice(0, 4), year = all.filter((v) => v.d.startsWith(y)), quit = items((i) => i.drop && i.type === 'movie'), old = items((i) => !i.date && !i.drop && watched(i)).sort((a, b) => (b.score || 0) - (a.score || 0) || a.t.localeCompare(b.t));
+  const all = viewings(), now = today(), y = now.slice(0, 4), year = all.filter((v) => v.d.startsWith(y)), quit = items((i) => i.drop && i.type === 'movie'), old = items((i) => !i.date && kept(i) && watched(i)).sort((a, b) => (b.score || 0) - (a.score || 0) || a.t.localeCompare(b.t));
   // Багато записів з однією датою - це дата перенесення, а не перегляду.
   const by = {}; all.forEach((v) => { by[v.d] = (by[v.d] || 0) + 1; });
   const bulk = Object.entries(by).sort((a, b) => b[1] - a[1])[0], ask1 = bulk && bulk[1] >= 10 && read('kino_keepdate', '') !== bulk[0];
@@ -625,7 +628,7 @@ const dative = { tv: 'серіалу', movie: 'фільму' };
 
 function seriesLine(i) {
   const n = nextEp(i), s = seenCount(i), t = total(i), w = waits(i);
-  return `<a class="day" href="${href(i)}">${pic(i, 154)}<span class="stack grow" style="gap:2px">${names(i)}<span class="mu">${!s ? 'Серії не позначено' : w ? (w[2] ? 'Наступна серія: ' + day(w[2]) : 'Дати ще немає') : n ? `Далі: сезон ${n[0]}, серія ${n[1]}` : i.end === false && !i.mute ? 'Дати ще немає' : 'Усе переглянуто'}</span>${t ? `<span class="mu">${s} з ${plural(t, 'серії', 'серій', 'серій')}</span>` : ''}</span>${i.score ? `<span class="score">${i.score}</span>` : ''}</a>`;
+  return `<a class="day" href="${href(i)}">${pic(i, 154)}<span class="stack grow" style="gap:2px">${names(i)}<span class="mu">${!s ? 'Серії не позначено' : i.drop ? 'Остання: ' + lastSeen(i) : w ? (w[2] ? 'Наступна серія: ' + day(w[2]) : 'Дати ще немає') : n ? `Далі: сезон ${n[0]}, серія ${n[1]}` : i.end === false && !i.mute ? 'Дати ще немає' : 'Усе переглянуто'}</span>${t ? `<span class="mu">${s} з ${plural(t, 'серії', 'серій', 'серій')}</span>` : ''}</span>${i.score ? `<span class="score">${i.score}</span>` : ''}</a>`;
 }
 function groups() {
   const tv = items((i) => i.type === 'tv' && !isNo(i)), next = (i) => news.air[i.id]?.[2] || '9999';
@@ -678,7 +681,7 @@ function viewWatch(alive) {
   };
   // Поради: схоже на те, чому ви поставили найвищі оцінки.
   const drawRec = async () => {
-    const n = ++run, k = ws.kind, box = $('#rec'), love = items((i) => i.type === k && i.score >= 8 && !i.drop).sort((a, b) => b.score - a.score || dayHash(a.id) - dayHash(b.id));
+    const n = ++run, k = ws.kind, box = $('#rec'), love = items((i) => i.type === k && i.score >= 8).sort((a, b) => b.score - a.score || dayHash(a.id) - dayHash(b.id));
     if (!love.length) { box.innerHTML = ''; return; }
     let best = null;
     for (let s = 0; s < Math.min(5, love.length); s++) {
