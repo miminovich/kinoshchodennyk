@@ -18,4 +18,4 @@ Settings, Pages, Source: "Deploy from a branch", гілка `main`, папка `
 
 ## Джерела
 
-Дані та постери: TMDB. This product uses the TMDB API but is not endorsed or certified by TMDB. Оцінки IMDb: OMDb. Шрифт Rubik: ліцензія SIL OFL, `fonts/OFL.txt`.
+Дані та постери: TMDB. This product uses the TMDB API but is not endorsed or certified by TMDB. Оцінки IMDb: OMDb. Де подивитися: JustWatch. Шрифт Rubik: ліцензія SIL OFL, `fonts/OFL.txt`.

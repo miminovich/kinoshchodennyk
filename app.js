@@ -236,7 +236,7 @@ async function viewTitle(type, id, alive) {
   let en, uk;
   try {
     [en, uk] = await Promise.all([
-      tmdb(`/${type}/${id}`, { language: 'en-US', append_to_response: 'credits,external_ids,recommendations' }),
+      tmdb(`/${type}/${id}`, { language: 'en-US', append_to_response: 'credits,external_ids,recommendations,watch/providers' }),
       tmdb(`/${type}/${id}`, { language: 'uk-UA' })]);
   } catch (e) { if (alive()) app.innerHTML = backBtn + fail(e); return; }
   if (!alive()) return;
@@ -255,6 +255,7 @@ async function viewTitle(type, id, alive) {
   app.innerHTML = `<div class="film">${backBtn}<div class="big">${pic(m, 342)}</div>
     <div class="stack c"><h1>${esc(m.t)}</h1>${m.en ? `<span class="mu" style="font-size:17px">(${esc(m.en)})</span>` : ''}<span class="mu">${esc(meta)}</span><b id="im"></b></div>
     <div class="two"><button class="btn" id="want"></button><button class="btn" id="tolist"></button></div>
+    <section id="where" class="stack" style="gap:10px"></section>
     <div class="row sb"><h2>Моя оцінка</h2><span class="mu" id="sc"></span></div><div class="marks" id="marks">${[1, 2, 3, 4, 5, 6, 7, 8, 9, 10].map((n) => `<button data-n="${n}">${n}</button>`).join('')}</div>
     <div class="row sb" id="when"></div>${type === 'tv' ? '<section id="eps" class="stack" style="gap:12px"></section>' : ''}
     ${text ? `<p class="soft">${esc(text)}</p>` : ''}
@@ -286,7 +287,30 @@ async function viewTitle(type, id, alive) {
   });
   draw();
   imdb(type, id, en.external_ids?.imdb_id).then((v) => { if (alive() && v && $('#im')) $('#im').textContent = 'IMDb ' + num(v); });
+  drawWhere(en['watch/providers']?.results || {});
   if (type === 'tv') episodes(m, cur, alive);
+}
+
+/* Де подивитися: дані JustWatch через TMDB, окремо для кожної країни. */
+let region = read('kino_region', 'ES');
+function services(...groups) {
+  const all = groups.flat().filter((p) => p && p.provider_name).sort((a, b) => a.display_priority - b.display_priority);
+  const has = new Set(all.map((p) => p.provider_name)), seen = new Set();
+  return all.filter((p) => {
+    const base = p.provider_name.replace(/ (Standard |Basic )?with Ads$/i, '');
+    if ((base !== p.provider_name && has.has(base)) || seen.has(p.provider_name)) return false;
+    return seen.add(p.provider_name);
+  });
+}
+function drawWhere(res) {
+  const box = $('#where'); if (!box) return;
+  const c = res[region] || {}, codes = [...new Set([region, 'ES', 'UA', ...Object.keys(res)])].filter((x) => /^[A-Z]{2}$/.test(x));
+  const rows = [['За підпискою', services(c.flatrate || [])], ['Безкоштовно', services(c.free || [], c.ads || [])], ['Оренда або купівля', services(c.rent || [], c.buy || [])]].filter((x) => x[1].length);
+  const link = /^https:\/\/www\.themoviedb\.org\//.test(c.link || '') ? c.link : '';
+  box.innerHTML = `<div class="row sb"><h2>Де подивитися</h2><select id="reg" aria-label="Країна">${codes.map((x) => [x, country(x)]).sort((a, b) => a[1].localeCompare(b[1], 'uk')).map(([x, n]) => `<option value="${x}"${x === region ? ' selected' : ''}>${esc(n)}</option>`).join('')}</select></div>
+    ${rows.length ? rows.map(([h, a]) => `<div class="stack" style="gap:6px"><span class="mu">${h}</span><div class="srv">${a.map((p) => `<span>${/^\/[\w.-]+$/.test(p.logo_path || '') ? `<img src="https://image.tmdb.org/t/p/w92${p.logo_path}" alt="" loading="lazy">` : ''}${esc(p.provider_name)}</span>`).join('')}</div></div>`).join('') : `<p class="note">Для цієї країни онлайн-сервісів не знайдено.</p>`}
+    <div class="row sb">${link ? `<a class="link" style="display:flex;align-items:center" href="${esc(link)}" target="_blank" rel="noopener">Посилання на сервіси</a>` : '<span></span>'}<small class="mu">Дані: JustWatch</small></div>`;
+  $('#reg').onchange = (e) => { region = e.target.value; write('kino_region', region); drawWhere(res); };
 }
 
 const seenCount = (i) => (i.seasons || []).reduce((s, [n]) => s + (i.seen?.[n]?.length || 0), 0);
@@ -420,7 +444,7 @@ function viewSettings(first = false) {
     <button class="btn p">Зберегти ключі</button><p class="mu">Ключі зберігаються лише в цьому браузері й надсилаються тільки до TMDB та OMDb.</p></form>
     ${first ? '' : `<section id="drive" class="stack" style="gap:12px;max-width:560px"></section><h2>Копія у файл</h2><p class="mu">Оцінки зберігаються в цьому браузері. Якщо очистити його дані, вони зникнуть. Ключі до копії не потрапляють.</p>
     <div class="two" style="max-width:560px"><button class="btn" id="exp">Зберегти копію</button><button class="btn" id="imp">Відновити</button></div><input type="file" id="file" accept="application/json,.json" hidden>`}
-    <h2>Про застосунок</h2><p class="mu">Дані та постери: TMDB. Оцінки IMDb: через OMDb.<br><span lang="en">This product uses the TMDB API but is not endorsed or certified by TMDB.</span></p>`;
+    <h2>Про застосунок</h2><p class="mu">Дані та постери: TMDB. Оцінки IMDb: через OMDb. Де подивитися: JustWatch.<br><span lang="en">This product uses the TMDB API but is not endorsed or certified by TMDB.</span></p>`;
   const mark = (id, bad, good) => { const p = $(id); if (!p) return; p.textContent = bad || good; p.style.color = bad ? '#FF9B8F' : 'var(--ok)'; };
   const status = async () => {
     const o = keys.omdb;
