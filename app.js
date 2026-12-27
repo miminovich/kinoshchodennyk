@@ -1,7 +1,7 @@
 'use strict';
 /* Кінощоденник. Оцінки, списки та ключі зберігаються лише у цьому браузері (localStorage). */
 
-const VERSION = '17';
+const VERSION = '18';
 const $ = (s, el = document) => el.querySelector(s);
 const app = $('#app'), dlg = $('#dlg');
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -654,7 +654,7 @@ function viewWatch(alive) {
   const shelf = (i) => {
     const n = i.type === 'tv' && nextEp(i), f = facts[keyOf(i)], img = f?.b ? ['w500', f.b] : i.poster ? ['w342', i.poster] : null, t = total(i);
     return `<div class="cont"><a href="${href(i)}"><span class="shot">${img ? `<img src="https://image.tmdb.org/t/p/${img[0]}${esc(img[1])}" alt="" loading="lazy">` : ''}</span><b>${esc(i.t)}</b><span class="mu">${[n ? `Сезон ${n[0]}, серія ${n[1]}` : '', long(i)].filter(Boolean).join(', ')}</span>${n ? `<span class="bar"><i style="width:${Math.round(seenCount(i) / t * 100)}%"></i></span>` : ''}</a>
-      <button class="tick" data-tick="${keyOf(i)}" aria-label="${n ? `Переглянув: ${esc(i.t)}, сезон ${n[0]}, серія ${n[1]}` : 'Додивився: ' + esc(i.t)}"><svg aria-hidden="true" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="m5 12.5 4.5 4.5L19 7.5"/></svg></button></div>`;
+      ${n ? '' : `<button class="tick" data-tick="${keyOf(i)}" aria-label="Додивився: ${esc(i.t)}"><svg aria-hidden="true" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="m5 12.5 4.5 4.5L19 7.5"/></svg></button>`}</div>`;
   };
   const drawTop = (g) => {
     app.querySelectorAll('[data-kind]').forEach((b) => {
@@ -711,11 +711,8 @@ function viewWatch(alive) {
     else if (hit('[data-all]')) { all = true; drawNew(groups()); }
     else if (hit('[data-more]')) { seedNo += +$('#rec').dataset.step || 1; drawRec(); }
     else if ((b = hit('[data-tick]'))) {
-      const i = db.items[b.dataset.tick], id = { type: i.type, id: i.id };
-      if (i.type === 'movie') { undoable(id, (x) => { x.date = today(); x.want = false; }, 'Переглянуто. Поставте оцінку', () => route()); location.hash = href(i); return; }
-      const [s, n] = nextEp(i);
-      undoable(id, (x) => { x.seen = { ...x.seen, [s]: [...(x.seen?.[s] || []), n].sort((a, c) => a - c) }; x.want = false; }, `${i.t}: сезон ${s}, серію ${n} переглянуто`, () => draw(false));
-      draw(false); if ($('.shelf')) $('.shelf').scrollLeft = 0;
+      const i = db.items[b.dataset.tick];
+      undoable({ type: i.type, id: i.id }, (x) => { x.date = today(); x.want = false; }, 'Переглянуто. Поставте оцінку', () => route()); location.hash = href(i);
     }
   };
   draw(); load();
