@@ -28,10 +28,17 @@ function update(m, change, touch = true) {
   const it = { lists: [], seen: {}, ...old, ...m };
   change(it);
   if (touch) it.u = Math.max(Date.now(), (db.gone?.[k] || 0) + 1);
-  if (it.want && !had) { it.w = it.w || Date.now(); delete it.drop; } else if (!it.want) delete it.w;
+  if (it.want && !had) { it.w = it.w || Date.now(); delete it.drop; unNo(it); } else if (!it.want) delete it.w;
   if (isEmpty(it)) { if (old) { delete db.items[k]; bury(k, old.u); } } else db.items[k] = it;
   save();
   return it;
+}
+// Список "Не цікавить": такі фільми не показуємо в добірках і не нагадуємо про них.
+const NO = 'lno', isNo = (i) => !!i?.lists?.includes(NO);
+const unNo = (x) => { if (isNo(x)) x.lists = x.lists.filter((l) => l !== NO); };
+function toNo(x) {
+  if (!db.lists.some((l) => l.id === NO)) db.lists.push({ id: NO, name: 'Не цікавить', u: Math.max(Date.now(), (db.gone?.['list:' + NO] || 0) + 1) });
+  x.lists = [...(x.lists || []).filter((l) => l !== NO), NO]; x.want = false;
 }
 // Зміна, яку можна скасувати кнопкою в повідомленні.
 function undoable(m, change, text, after = () => {}) {
@@ -127,10 +134,10 @@ const href = (m) => `#/${m.type}/${Number(m.id)}`;
 const names = (m) => `<b>${esc(m.t)}</b>${m.en ? `<span class="soft">(${esc(m.en)})</span>` : ''}`;
 const shown = new Map(); // фільми на екрані: потрібні кнопці-закладці
 const wantLabel = (on) => (on ? 'Прибрати з "Хочу подивитися"' : 'Хочу подивитися');
-const card = (m, badge = true) => {
+const card = (m, badge = true, hide = false) => {
   const k = keyOf(m), on = !!db.items[k]?.want;
   shown.set(k, m);
-  return `<div class="card"><a href="${href(m)}">${pic(m, 342, badge)}${names(m)}${m.year ? `<span class="mu">${esc(m.year)}${m.type === 'tv' ? ', серіал' : ''}</span>` : ''}</a><button class="quick" data-want="${k}" aria-pressed="${on}" aria-label="${esc(wantLabel(on))}: ${esc(m.t)}"><svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24"><path d="M6 4h12v17l-6-4.5L6 21Z"/></svg></button></div>`;
+  return `<div class="card"><a href="${href(m)}">${pic(m, 342, badge)}${names(m)}${m.year ? `<span class="mu">${esc(m.year)}${m.type === 'tv' ? ', серіал' : ''}</span>` : ''}</a><button class="quick" data-want="${k}" aria-pressed="${on}" aria-label="${esc(wantLabel(on))}: ${esc(m.t)}"><svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24"><path d="M6 4h12v17l-6-4.5L6 21Z"/></svg></button>${hide ? `<button class="quick no" data-no="${k}" aria-label="Не цікавить: ${esc(m.t)}"><svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24"><path d="m6 6 12 12M18 6 6 18"/></svg></button>` : ''}</div>`;
 };
 
 const watcher = new IntersectionObserver((es) => es.forEach((e) => {
@@ -283,7 +290,7 @@ function viewHome() {
     try {
       const f = await moodFilms(mood);
       if (!alive(n)) return;
-      res.innerHTML = head + (f.length ? `<div class="grid">${f.map((m) => card(m)).join('')}</div>` : `<p class="note">${home.only ? 'На ваших сервісах тут нічого нового.' : 'Усе з цієї добірки ви вже бачили.'}</p>`) + '<button class="btn" id="more">Показати інші</button>';
+      res.innerHTML = head + (f.length ? `<div class="grid">${f.map((m) => card(m, true, true)).join('')}</div>` : `<p class="note">${home.only ? 'На ваших сервісах тут нічого нового.' : 'Усе з цієї добірки ви вже бачили.'}</p>`) + '<button class="btn" id="more">Показати інші</button>';
       $('#more').onclick = () => { home.page[mood] = (home.page[mood] || 1) + 1; scrollTo(0, 0); showMood(); };
       badges(res);
     } catch (e) { if (alive(n)) res.innerHTML = head + fail(e); }
@@ -356,7 +363,8 @@ async function viewTitle(type, id, alive) {
   const last = en.last_episode_to_air;
   const wholeShow = (x) => { if (type === 'tv') x.seen = Object.fromEntries(m.seasons.filter(([n]) => !last || n <= last.season_number).map(([n, c]) => [n, Array.from({ length: last && n === last.season_number ? last.episode_number : c }, (_, k) => k + 1)])); };
   const again = () => { draw(); redrawEps(); };
-  const dropIt = () => { undoable(m, (x) => { x.drop = true; x.want = false; }, 'Перенесено в "Кинуті"', again); again(); };
+  const refuse = () => { undoable(m, toNo, 'Додано в "Не цікавить"', again); again(); };
+  const dropIt = () => { undoable(m, (x) => { x.drop = true; x.want = false; unNo(x); }, 'Перенесено в "Кинуті"', again); again(); };
   const resume = () => { update(m, (x) => { delete x.drop; if (type === 'movie') x.want = true; }); again(); toast(type === 'movie' ? 'Знову в "Хочу подивитися"' : 'Знову в "Дивлюся"'); if (type === 'tv') refreshNews(true); };
   const draw = () => {
     if (!alive()) return;
@@ -368,13 +376,15 @@ async function viewTitle(type, id, alive) {
     app.querySelectorAll('[data-n]').forEach((b) => b.setAttribute('aria-pressed', +b.dataset.n === i.score));
     const times = i.again?.length ? ` <span class="mu">(${i.again.length + 1})</span>` : '', b = (id, t) => `<button class="link" id="${id}">${t}</button>`;
     $('#when').innerHTML = (i.drop && type === 'movie' ? `<div class="row acts"><span class="mu">Кинув</span>${b('undrop', 'Продовжити')}${b('seen', 'Додивився')}`
+      : isNo(i) && !watched(i) && !i.drop ? `<div class="row acts"><span class="mu">Не цікавить</span>${b('yes', 'Повернути')}`
       : i.date ? `<div class="row sb"><label class="mu" for="d">Дата перегляду${times}</label><input id="d" type="date" value="${esc(i.date)}" max="${today()}"></div><div class="row acts">${b('more1', 'Ще раз')}${b('nodate', 'Без дати')}${b('nod', 'Прибрати')}`
       : i.old || i.score ? `<div class="row acts"><span class="mu">${i.old ? 'Бачив раніше' : 'Без дати'}</span>${b('seen', 'Вказати дату')}${i.old ? b('nod', 'Прибрати') : ''}`
-      : `<div class="row acts">${b('seen', type === 'tv' ? 'Бачив усе' : 'Вже бачив')}${b('early', 'Бачив раніше')}${type === 'movie' ? b('drop', 'Кинув') : ''}`) + `${b('note', i.note ? 'Нотатка' : '+ Нотатка')}</div>${i.note ? `<p class="soft" style="white-space:pre-wrap">${esc(i.note)}</p>` : ''}`;
+      : `<div class="row acts">${b('seen', type === 'tv' ? 'Бачив усе' : 'Вже бачив')}${b('early', 'Бачив раніше')}${type === 'movie' ? b('drop', 'Кинув') : ''}${seenCount(i) ? '' : b('no', 'Не цікавить')}`) + `${b('note', i.note ? 'Нотатка' : '+ Нотатка')}</div>${i.note ? `<p class="soft" style="white-space:pre-wrap">${esc(i.note)}</p>` : ''}`;
     const on = (id, f) => $(id)?.addEventListener('click', f);
-    on('#seen', () => { update(m, (x) => { if (!watched(x)) wholeShow(x); x.date = today(); x.old = false; x.want = false; delete x.drop; }); again(); });
-    on('#early', () => { update(m, (x) => { wholeShow(x); x.old = true; x.want = false; delete x.drop; }); again(); });
+    on('#seen', () => { update(m, (x) => { if (!watched(x)) wholeShow(x); x.date = today(); x.old = false; x.want = false; delete x.drop; unNo(x); }); again(); });
+    on('#early', () => { update(m, (x) => { wholeShow(x); x.old = true; x.want = false; delete x.drop; unNo(x); }); again(); });
     on('#drop', dropIt); on('#undrop', resume);
+    on('#no', refuse); on('#yes', () => { update(m, unNo); again(); toast('Знову може з\'являтися в добірках'); });
     on('#more1', () => { undoable(m, (x) => { x.again = [...(x.again || []), x.date]; x.date = today(); x.want = false; }, 'Додано ще один перегляд', again); draw(); });
     on('#nodate', () => { undoable(m, (x) => { x.date = ''; x.again = []; x.old = true; }, 'Тепер без дати', again); draw(); });
     on('#nod', () => { undoable(m, (x) => { if (x.again?.length) { x.date = x.again[x.again.length - 1]; x.again = x.again.slice(0, -1); } else { x.date = ''; x.old = false; x.score = 0; } }, 'Перегляд прибрано', again); draw(); });
@@ -385,7 +395,7 @@ async function viewTitle(type, id, alive) {
   $('#marks').onclick = (e) => {
     const n = +e.target.dataset.n; if (!n) return;
     if (cur().score === n) undoable(m, (x) => { x.score = 0; }, 'Оцінку прибрано', again);
-    else update(m, (x) => { x.score = n; x.want = false; x.date = x.date || (x.old || x.drop ? '' : today()); });
+    else update(m, (x) => { x.score = n; x.want = false; unNo(x); x.date = x.date || (x.old || x.drop ? '' : today()); });
     draw();
   };
   $('#tolist').onclick = () => ask(`<h2>Додати в список</h2>${db.lists.map((l) => `<label class="check"><input type="checkbox" name="l" value="${esc(l.id)}"${cur().lists?.includes(l.id) ? ' checked' : ''}>${esc(l.name)}</label>`).join('')}
@@ -462,7 +472,7 @@ function episodes(m, cur, alive, { changed, dropIt, resume }) {
       toast(off ? 'Нагадувань про цей серіал не буде' : 'Нагадаємо про нові серії'); if (!off) refreshNews(true);
     });
     box.querySelectorAll('[data-s]').forEach((b) => { b.onclick = () => { season = +b.dataset.s; draw(); }; });
-    const set = (f) => { update(m, (x) => { x.seen = { ...x.seen, [season]: f(x.seen?.[season] || []).sort((a, b) => a - b) }; if (seenCount(x) > seenCount(cur())) { x.want = false; delete x.drop; } }); changed(); draw(); };
+    const set = (f) => { update(m, (x) => { x.seen = { ...x.seen, [season]: f(x.seen?.[season] || []).sort((a, b) => a - b) }; if (seenCount(x) > seenCount(cur())) { x.want = false; delete x.drop; unNo(x); } }); changed(); draw(); };
     box.querySelectorAll('[data-e]').forEach((b) => { b.onclick = () => { const e = +b.dataset.e; set((a) => (a.includes(e) ? a.filter((y) => y !== e) : [...a, e])); }; });
     $('#whole').onclick = () => {
       if (!all) return set(() => list.filter(([, , air]) => !air || air <= today()).map(([e]) => e));
@@ -879,6 +889,13 @@ document.addEventListener('click', (e) => {
   const paint = () => { const on = !!db.items[b.dataset.want]?.want; app.querySelectorAll(`[data-want="${b.dataset.want}"]`).forEach((x) => { x.setAttribute('aria-pressed', on); x.setAttribute('aria-label', wantLabel(on) + ': ' + t); }); };
   if (had) undoable(m1, flip, 'Прибрано з "Хочу подивитися"', paint); else { update(m1, flip); toast('Додано в "Хочу подивитися"'); }
   paint();
+});
+document.addEventListener('click', (e) => {
+  const b = e.target.closest('[data-no]'), m = b && shown.get(b.dataset.no);
+  if (!m) return;
+  const { type, id, t, en, year, poster } = m, box = b.closest('.card'), grid = box.parentElement, next = box.nextElementSibling;
+  undoable({ type, id, t, en, year, poster }, toNo, 'Не цікавить: ' + t, () => { if (grid.isConnected) grid.insertBefore(box, next?.parentElement === grid ? next : null); });
+  box.remove();
 });
 document.addEventListener('click', (e) => { if (e.target.closest('[data-back]')) { if (depth) history.back(); else location.replace('#/'); } });
 // Інша вкладка змінила дані: беремо свіжу версію, щоб не затерти.
