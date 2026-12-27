@@ -332,7 +332,7 @@ async function viewTitle(type, id, alive) {
   }
   if (!alive()) return;
   const m = norm(en, type);
-  if (type === 'tv') m.seasons = seasonsOf(en);
+  if (type === 'tv') { m.seasons = seasonsOf(en); if (en.status) m.end = isEnded(en); }
   if (db.items[keyOf(m)] && !en.offline) update(m, () => {}, false);
   const cur = () => db.items[keyOf(m)] || { lists: [], seen: {} };
   const lands = (en.production_countries || []).slice(0, 2).map((c) => country(c.iso_3166_1));
@@ -359,8 +359,8 @@ async function viewTitle(type, id, alive) {
   const draw = () => {
     if (!alive()) return;
     const i = cur();
-    $('#want').textContent = i.want ? 'У планах' : watched(i) ? 'Передивитися' : 'Хочу подивитися';
-    $('#want').classList.toggle('p', !i.want && !watched(i)); $('#want').setAttribute('aria-pressed', !!i.want);
+    $('#want').textContent = i.want ? 'У планах' : watched(i) || allSeen(i) ? 'Передивитися' : 'Хочу подивитися';
+    $('#want').classList.toggle('p', !i.want && !watched(i) && !seenCount(i)); $('#want').setAttribute('aria-pressed', !!i.want);
     $('#tolist').textContent = i.lists?.length ? 'У списках: ' + i.lists.length : 'У список';
     $('#sc').textContent = i.score ? i.score + ' з 10' : 'ще немає';
     app.querySelectorAll('[data-n]').forEach((b) => b.setAttribute('aria-pressed', +b.dataset.n === i.score));
@@ -393,7 +393,7 @@ async function viewTitle(type, id, alive) {
   draw();
   imdb(type, id, en.external_ids?.imdb_id).then((v) => { if (alive() && v && $('#im')) $('#im').textContent = 'IMDb ' + num(v); });
   drawWhere(en['watch/providers']?.results || {}, en.release_dates?.results);
-  if (type === 'tv') redrawEps = episodes(m, cur, alive) || redrawEps;
+  if (type === 'tv') redrawEps = episodes(m, cur, alive, () => draw()) || redrawEps;
 }
 
 /* Де подивитися: дані JustWatch через TMDB, окремо для кожної країни. */
@@ -420,6 +420,8 @@ function drawWhere(res, rel) {
   $('#reg').onchange = (e) => { region = e.target.value; write('kino_region', region); drawWhere(res, rel); if (drive.mail) syncMail().catch(() => {}); };
 }
 
+// Серіал закінчено чи закрито: продовження не буде.
+const isEnded = (d) => /^(Ended|Canceled)$/.test(d.status || '');
 const seasonsOf = (d) => (d.seasons || []).filter((s) => s.season_number > 0 && s.episode_count).map((s) => [s.season_number, s.episode_count]);
 const day = (d) => d.split('-').reverse().join('.');
 const seenCount = (i) => (i.seasons || []).reduce((s, [n]) => s + (i.seen?.[n]?.length || 0), 0);
@@ -428,7 +430,9 @@ function nextEp(i) {
   for (const [n, count] of i.seasons || []) for (let e = 1; e <= count; e++) if (!i.seen?.[n]?.includes(e)) return [n, e];
   return null;
 }
-function episodes(m, cur, alive) {
+// Переглянуто все, що вже вийшло.
+const allSeen = (i) => seenCount(i) > 0 && (!nextEp(i) || !!waits(i));
+function episodes(m, cur, alive, changed) {
   const box = $('#eps');
   if (!m.seasons.length) return;
   let season = (nextEp({ ...cur(), seasons: m.seasons }) || m.seasons[m.seasons.length - 1])[0], run = 0;
@@ -446,9 +450,13 @@ function episodes(m, cur, alive) {
         const done = seen.includes(e), soon = !done && air && air > today();
         const plain = !name || /^(Серія|Епізод|Episode) \d+$/i.test(name);
         return `<button class="line" data-e="${e}" aria-pressed="${done}"><span>${plain ? 'Серія ' + e : e + '. ' + esc(name)}</span><small style="color:var(--${done ? 'ok' : nx && nx[0] === season && nx[1] === e ? 'ac' : 'mu'})">${done ? 'Переглянуто' : soon ? 'Вийде ' + esc(air.split('-').reverse().join('.')) : nx && nx[0] === season && nx[1] === e ? 'Наступна' : 'Не бачив'}</small></button>`;
-      }).join('')}</div><button class="link" id="whole">${all ? 'Зняти позначки з сезону' : 'Позначити весь сезон'}</button>`;
+      }).join('')}</div><button class="link" id="whole">${all ? 'Зняти позначки з сезону' : 'Позначити весь сезон'}</button>${db.items[keyOf(m)] && !m.end ? `<button class="link" id="mute">${cur().mute ? 'Стежити за новими серіями' : 'Не стежити за новими серіями'}</button>` : ''}`;
+    $('#mute')?.addEventListener('click', () => {
+      const off = !cur().mute; update(m, (x) => { if (off) x.mute = true; else delete x.mute; }); draw();
+      toast(off ? 'Нагадувань про цей серіал не буде' : 'Нагадаємо про нові серії'); if (!off) refreshNews(true);
+    });
     box.querySelectorAll('[data-s]').forEach((b) => { b.onclick = () => { season = +b.dataset.s; draw(); }; });
-    const set = (f) => { update(m, (x) => { x.seen = { ...x.seen, [season]: f(x.seen?.[season] || []).sort((a, b) => a - b) }; x.want = false; }); draw(); };
+    const set = (f) => { update(m, (x) => { x.seen = { ...x.seen, [season]: f(x.seen?.[season] || []).sort((a, b) => a - b) }; if (seenCount(x) > seenCount(cur())) x.want = false; }); changed(); draw(); };
     box.querySelectorAll('[data-e]').forEach((b) => { b.onclick = () => { const e = +b.dataset.e; set((a) => (a.includes(e) ? a.filter((y) => y !== e) : [...a, e])); }; });
     $('#whole').onclick = () => {
       if (!all) return set(() => list.filter(([, , air]) => !air || air <= today()).map(([e]) => e));
@@ -524,7 +532,7 @@ async function viewYear(y, alive) {
 let news = { at: 0, ev: [], air: {}, seen: [], ...read('kino_news', {}) };
 const saveNews = () => write('kino_news', news);
 const shift = (n) => { const d = new Date(today() + 'T12:00'); d.setDate(d.getDate() + n); return new Date(d - d.getTimezoneOffset() * 60000).toISOString().slice(0, 10); };
-const fresh = () => news.ev.map((e) => { const own = db.items[e.type + ':' + e.id]; return { ...e, m: e.by ? (own ? null : e.m) : own }; }).filter((e) => e.m && (e.by || (e.type === 'tv' ? !e.m.seen?.[e.s]?.includes(e.e) : e.m.want))).filter((e, n, a) => a.findIndex((x) => x.key === e.key) === n);
+const fresh = () => news.ev.map((e) => { const own = db.items[e.type + ':' + e.id]; return { ...e, m: e.by ? (own ? null : e.m) : own }; }).filter((e) => e.m && !e.m.mute && (e.by || (e.type === 'tv' ? !e.m.seen?.[e.s]?.includes(e.e) : e.m.want))).filter((e, n, a) => a.findIndex((x) => x.key === e.key) === n);
 const released = () => fresh().filter((e) => e.date <= today() && e.date >= shift(-30)).sort((a, b) => b.date.localeCompare(a.date));
 function drawBell() { const b = $('#bell'); if (b) b.classList.toggle('dot', released().some((e) => !news.seen.includes(e.key))); }
 // Наступна непереглянута серія ще не вийшла?
@@ -536,7 +544,7 @@ let looking = null;
 function refreshNews(force = false) {
   if (looking) return looking;
   const list = trackedItems(db);
-  if (!keys.tmdb || !list.length || (!force && Date.now() - news.at < 12 * 36e5)) return Promise.resolve(false);
+  if (!keys.tmdb || !list.length || (!force && news.v === 2 && Date.now() - news.at < 12 * 36e5)) return Promise.resolve(false);
   if (force) memo.clear();
   looking = (async () => {
     const ev = [], air = {}; let bad = 0, changed = false;
@@ -548,11 +556,12 @@ function refreshNews(force = false) {
         const l = d.last_episode_to_air; if (l) air[i.id] = [l.season_number, l.episode_number, d.next_episode_to_air?.air_date || ''];
         const s = seasonsOf(d), cur = db.items[keyOf(i)];
         if (cur && s.length && JSON.stringify(s) !== JSON.stringify(cur.seasons)) { cur.seasons = s; changed = true; }
+        if (cur && d.status && cur.end !== isEnded(d)) { cur.end = isEnded(d); changed = true; }
       } catch { bad++; }
     });
     if (bad > list.length / 2) return false;
     if (changed) save();
-    news = { at: Date.now(), ev, air, seen: news.seen.filter((k) => ev.some((e) => e.key === k)) }; saveNews(); drawBell();
+    news = { v: 2, at: Date.now(), ev, air, seen: news.seen.filter((k) => ev.some((e) => e.key === k)) }; saveNews(); drawBell();
     return true;
   })().finally(() => { looking = null; });
   return looking;
@@ -578,11 +587,11 @@ function viewSeries() {
   const mine = items((i) => i.type === 'tv' && (i.want || seenCount(i) || watched(i)));
   const line = (i) => {
     const n = nextEp(i), s = seenCount(i), t = total(i), w = waits(i);
-    return `<a class="day" href="${href(i)}">${pic(i, 154)}<span class="stack grow" style="gap:2px">${names(i)}<span class="${n ? 'ac' : 'mu'}">${!s ? (watched(i) ? 'Серії не позначено' : 'Ще не починали') : w ? (w[2] ? 'Наступна серія: ' + day(w[2]) : 'Чекаємо на нові серії') : n ? `Далі: сезон ${n[0]}, серія ${n[1]}` : 'Усе переглянуто'}</span>${t ? `<span class="mu">${s} з ${plural(t, 'серії', 'серій', 'серій')}</span>` : ''}<span class="bar"><i style="width:${t ? Math.round(s / t * 100) : 0}%"></i></span></span></a>`;
+    return `<a class="day" href="${href(i)}">${pic(i, 154)}<span class="stack grow" style="gap:2px">${names(i)}<span class="${n ? 'ac' : 'mu'}">${!s ? (watched(i) ? 'Серії не позначено' : 'Ще не починали') : w ? (w[2] ? 'Наступна серія: ' + day(w[2]) : 'Дати ще немає') : n ? `Далі: сезон ${n[0]}, серія ${n[1]}` : i.end === false && !i.mute ? 'Дати ще немає' : 'Усе переглянуто'}</span>${t ? `<span class="mu">${s} з ${plural(t, 'серії', 'серій', 'серій')}</span>` : ''}<span class="bar"><i style="width:${t ? Math.round(s / t * 100) : 0}%"></i></span></span></a>`;
   };
   const part = (h, a) => (a.length ? `<h2>${h}</h2>${a.map(line).join('')}` : '');
-  const go = mine.filter((i) => seenCount(i) && nextEp(i) && !waits(i)), wait = mine.filter((i) => seenCount(i) && waits(i)), plan = mine.filter((i) => !seenCount(i) && !watched(i)), rated = mine.filter((i) => !seenCount(i) && watched(i)), done = mine.filter((i) => seenCount(i) && !nextEp(i));
-  app.innerHTML = '<h1>Серіали</h1>' + (mine.length ? part('Дивлюся', go) + part('Чекаю на нові серії', wait) + part('У планах', plan) + part('Завершені', done) + part('Оцінені без серій', rated)
+  const go = mine.filter((i) => seenCount(i) && nextEp(i) && !waits(i)), more = (i) => seenCount(i) && !i.mute && (waits(i) || (!nextEp(i) && i.end === false)), next = (i) => news.air[i.id]?.[2] || '9999', wait = mine.filter(more).sort((a, b) => next(a).localeCompare(next(b))), plan = mine.filter((i) => !seenCount(i) && !watched(i)), rated = mine.filter((i) => !seenCount(i) && watched(i)), done = mine.filter((i) => seenCount(i) && !more(i) && (!nextEp(i) || waits(i)));
+  app.innerHTML = '<h1>Серіали</h1>' + (mine.length ? part('Дивлюся', go) + part('Чекаю на продовження', wait) + part('У планах', plan) + part('Завершені', done) + part('Оцінені без серій', rated)
     : '<p class="note">Знайдіть серіал у пошуку й позначте першу переглянуту серію. Він з\'явиться тут.</p>');
 }
 
@@ -665,7 +674,7 @@ function validBackup(d) {
       type: i.type, id: i.id, t: String(i.t || ''), en: String(i.en || ''), year: String(i.year || ''), poster: String(i.poster || ''), want: !!i.want,
       score: Number.isInteger(i.score) && i.score >= 1 && i.score <= 10 ? i.score : 0, date: /^\d{4}-\d\d-\d\d$/.test(i.date) ? i.date : '', lists: (Array.isArray(i.lists) ? i.lists : []).map((x) => String(x).replace(/[^\w]/g, '')), seen
     };
-    o.u = stampOf(i.u); if (o.want && i.w) o.w = stampOf(i.w); if (i.old) o.old = true; if (i.note) o.note = String(i.note).slice(0, 2000);
+    o.u = stampOf(i.u); if (o.want && i.w) o.w = stampOf(i.w); if (i.old) o.old = true; if (i.mute) o.mute = true; if (typeof i.end === 'boolean') o.end = i.end; if (i.note) o.note = String(i.note).slice(0, 2000);
     if (Array.isArray(i.again) && i.again.length) o.again = i.again.filter((x) => /^\d{4}-\d\d-\d\d$/.test(x));
     if (Array.isArray(i.seasons)) o.seasons = i.seasons.filter((s) => Array.isArray(s) && s.every(Number.isInteger));
     out.items[keyOf(o)] = o;
