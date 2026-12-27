@@ -1,4 +1,4 @@
-/* Кінощоденник: резервні копії на Google Drive.
+/* Кінощоденник: резервні копії на Google Drive та листи про новинки.
    Скопіюйте цей текст кнопкою в налаштуваннях застосунку: вона підставить ваш секретний код.
    Скрипт лише додає та читає копії у своїй папці й нічого не видаляє. */
 
@@ -24,6 +24,8 @@ function handle(q) {
   if (SECRET.length < 32 || q.secret !== SECRET) return { ok: false, error: 'secret' };
   if (q.action === 'ping') { folder(); return { ok: true, path: PATH.join('/') }; }
   if (q.action === 'list') return { ok: true, files: names() };
+  if (q.action === 'notify') return setNotify(q);
+  if (q.action === 'test') { sendMail('Кінощоденник: тестовий лист', '<p>Нагадування працюють. Нові серії та цифрові релізи перевіряються щоранку.</p>'); return { ok: true }; }
   if (!NAME.test(q.name)) return { ok: false, error: 'name' };
   const file = find(q.name);
   if (q.action === 'get') return file ? { ok: true, data: file.getBlob().getDataAsString('UTF-8') } : { ok: false, error: 'missing' };
@@ -56,4 +58,52 @@ function names() {
   const it = folder().getFiles(), out = [];
   while (it.hasNext()) { const x = it.next(); if (!x.isTrashed() && NAME.test(x.getName())) out.push(x.getName()); }
   return out.sort().reverse().slice(0, 60);
+}
+
+/* ---------- Листи про новинки ---------- */
+
+function setNotify(q) {
+  const props = PropertiesService.getScriptProperties();
+  ScriptApp.getProjectTriggers().forEach(function (t) { if (t.getHandlerFunction() === 'daily') ScriptApp.deleteTrigger(t); });
+  if (!q.on) { props.deleteProperty('TMDB'); return { ok: true }; }
+  props.setProperties({ TMDB: String(q.tmdb), REGION: String(q.region || 'ES'), TZ: String(q.tz || 'Europe/Madrid'), APP: String(q.app || '') });
+  ScriptApp.newTrigger('daily').timeBased().atHour(9).everyDays(1).inTimezone(String(q.tz || 'Europe/Madrid')).create();
+  return { ok: true };
+}
+
+function daily() {
+  const p = PropertiesService.getScriptProperties().getProperties();
+  if (!p.TMDB) return;
+  const it = folder().getFiles();
+  let file = null;
+  while (it.hasNext()) { const x = it.next(); if (!x.isTrashed() && NAME.test(x.getName()) && (!file || x.getLastUpdated() > file.getLastUpdated())) file = x; }
+  if (!file) return;
+  const list = trackedItems(JSON.parse(file.getBlob().getDataAsString('UTF-8')));
+  const day = function (n) { return Utilities.formatDate(new Date(Date.now() + n * 864e5), p.TZ, 'yyyy-MM-dd'); };
+  const now = day(0), from = day(-7), old = day(-40);
+  const sent = JSON.parse(p.SENT || '{}'), fresh = [];
+  const bearer = p.TMDB.indexOf('eyJ') === 0;
+  for (let n = 0; n < list.length; n += 30) {
+    const part = list.slice(n, n + 30);
+    UrlFetchApp.fetchAll(part.map(function (i) {
+      return { url: 'https://api.themoviedb.org/3' + newsPath(i) + (bearer ? '' : '?api_key=' + encodeURIComponent(p.TMDB)), headers: bearer ? { Authorization: 'Bearer ' + p.TMDB } : {}, muteHttpExceptions: true };
+    })).forEach(function (r, k) {
+      if (r.getResponseCode() !== 200) return;
+      newsFor(part[k], JSON.parse(r.getContentText()), p.REGION).forEach(function (e) {
+        if (e.date <= now && e.date >= from && !sent[e.key]) fresh.push({ e: e, i: part[k] });
+      });
+    });
+  }
+  if (!fresh.length) return;
+  const html = function (s) { return String(s || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;'); };
+  sendMail(fresh.length === 1 ? 'Вийшло: ' + fresh[0].i.t : 'Кінощоденник, новинок: ' + fresh.length, fresh.map(function (x) {
+    return '<p><a href="' + html(p.APP) + '#/' + x.i.type + '/' + Number(x.i.id) + '"><b>' + html(x.i.t) + '</b></a>' + (x.i.en ? ' (' + html(x.i.en) + ')' : '') + '<br>' + newsText(x.e) + ', ' + x.e.date.split('-').reverse().join('.') + '</p>';
+  }).join(''));
+  fresh.forEach(function (x) { sent[x.e.key] = now; });
+  Object.keys(sent).forEach(function (k) { if (sent[k] < old) delete sent[k]; });
+  PropertiesService.getScriptProperties().setProperty('SENT', JSON.stringify(sent));
+}
+
+function sendMail(subject, body) {
+  MailApp.sendEmail({ to: Session.getEffectiveUser().getEmail(), subject: subject, htmlBody: body, name: 'Кінощоденник' });
 }

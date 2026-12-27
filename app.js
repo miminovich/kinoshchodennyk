@@ -43,7 +43,10 @@ async function tmdb(path, params = {}) {
   if (keys.tmdb.startsWith('eyJ')) opt.headers = { Authorization: 'Bearer ' + keys.tmdb };
   else u.searchParams.set('api_key', keys.tmdb);
   let r;
-  try { r = await fetch(u, opt); } catch { throw new ApiError('Немає зв\'язку з базою фільмів. Перевірте інтернет.'); }
+  try {
+    r = await fetch(u, opt);
+    for (let n = 1; r.status === 429 && n < 4; n++) { await new Promise((ok) => setTimeout(ok, n * 1500)); r = await fetch(u, opt); }
+  } catch { throw new ApiError('Немає зв\'язку з базою фільмів. Перевірте інтернет.'); }
   if (r.status === 401) throw new ApiError('TMDB не прийняв ключ. Перевірте його в налаштуваннях.');
   if (r.status === 404) throw new ApiError('Такого запису в базі немає.');
   if (!r.ok) throw new ApiError('База фільмів не відповіла (код ' + r.status + '). Спробуйте ще раз.');
@@ -133,6 +136,7 @@ const I = {
   series: '<rect x="3" y="7" width="18" height="13" rx="3"/><path d="m8 3 4 4 4-4"/>',
   lists: '<path d="M6 4h12v17l-6-4.5L6 21Z"/>',
   gear: '<path d="M4 7h9M17 7h3M4 17h3M11 17h9"/><circle cx="15" cy="7" r="2"/><circle cx="9" cy="17" r="2"/>',
+  bell: '<path d="M6 16V11a6 6 0 0 1 12 0v5l1.5 2h-15Z"/><path d="M10 21h4"/>',
   back: '<path d="m15 5-7 7 7 7"/>'
 };
 const TABS = [['search', '#/', 'Пошук'], ['diary', '#/diary', 'Щоденник'], ['series', '#/series', 'Серіали'], ['lists', '#/lists', 'Списки']];
@@ -162,7 +166,7 @@ const MOODS = [
 ];
 const FOR_ME = 'Для мене';
 const home = { mood: 'Ромком', page: {}, q: '' };
-const hidden = (m) => { const i = db.items[keyOf(m)]; return i && (i.date || i.score); };
+const hidden = (m) => { const i = db.items[keyOf(m)]; return i && (i.date || i.score || i.lists?.includes('lno')); };
 
 async function moodFilms(mood) {
   const page = home.page[mood] || 1;
@@ -189,8 +193,9 @@ function viewHome() {
   const moods = MOODS.map((m) => m[0]);
   if (items((i) => i.score >= 8).length >= 3) moods.unshift(FOR_ME); else if (home.mood === FOR_ME) home.mood = 'Ромком';
   app.innerHTML = `<div class="row"><label class="search grow">${svg(I.search, 2.2)}<input id="q" type="search" placeholder="Фільм, серіал або актор" aria-label="Фільм, серіал або актор" autocomplete="off" enterkeyhint="search"></label>
-    <a class="icon" href="#/settings" aria-label="Налаштування">${svg(I.gear)}</a></div>
+    <a class="icon" id="bell" href="#/news" aria-label="Новинки">${svg(I.bell)}</a><a class="icon" href="#/settings" aria-label="Налаштування">${svg(I.gear)}</a></div>
     <div class="chips" id="moods">${moods.map((m) => `<button class="chip" data-mood="${m}">${m}</button>`).join('')}</div><section id="res" class="stack" style="gap:16px" aria-live="polite"></section>`;
+  drawBell();
   const q = $('#q'), res = $('#res');
   q.value = home.q;
   let run = 0, timer;
@@ -236,12 +241,12 @@ async function viewTitle(type, id, alive) {
   let en, uk;
   try {
     [en, uk] = await Promise.all([
-      tmdb(`/${type}/${id}`, { language: 'en-US', append_to_response: 'credits,external_ids,recommendations,watch/providers' }),
+      tmdb(`/${type}/${id}`, { language: 'en-US', append_to_response: 'credits,external_ids,recommendations,watch/providers' + (type === 'movie' ? ',release_dates' : '') }),
       tmdb(`/${type}/${id}`, { language: 'uk-UA' })]);
   } catch (e) { if (alive()) app.innerHTML = backBtn + fail(e); return; }
   if (!alive()) return;
   const m = norm(en, type);
-  if (type === 'tv') m.seasons = (en.seasons || []).filter((s) => s.season_number > 0 && s.episode_count).map((s) => [s.season_number, s.episode_count]);
+  if (type === 'tv') m.seasons = seasonsOf(en);
   if (db.items[keyOf(m)]) update(m, () => {});
   const cur = () => db.items[keyOf(m)] || { lists: [], seen: {} };
   const lands = (en.production_countries || []).slice(0, 2).map((c) => country(c.iso_3166_1));
@@ -287,7 +292,7 @@ async function viewTitle(type, id, alive) {
   });
   draw();
   imdb(type, id, en.external_ids?.imdb_id).then((v) => { if (alive() && v && $('#im')) $('#im').textContent = 'IMDb ' + num(v); });
-  drawWhere(en['watch/providers']?.results || {});
+  drawWhere(en['watch/providers']?.results || {}, en.release_dates?.results);
   if (type === 'tv') episodes(m, cur, alive);
 }
 
@@ -302,18 +307,21 @@ function services(...groups) {
     return seen.add(p.provider_name);
   });
 }
-function drawWhere(res) {
+function drawWhere(res, rel) {
   const box = $('#where'); if (!box) return;
   const c = res[region] || {}, codes = [...new Set([region, 'ES', 'UA', ...Object.keys(res)])].filter((x) => /^[A-Z]{2}$/.test(x));
   const free = services(c.flatrate || [], c.free || [], c.ads || []), paid = services(c.rent || [], c.buy || []);
+  const digital = rel ? digitalDate(rel, region) : '';
   const link = /^https:\/\/www\.themoviedb\.org\//.test(c.link || '') ? c.link : '';
   const logo = (p) => (/^\/[\w.-]+$/.test(p.logo_path || '') ? `<img src="https://image.tmdb.org/t/p/w92${p.logo_path}" alt="${esc(p.provider_name)}" title="${esc(p.provider_name)}" loading="lazy">` : `<b>${esc(p.provider_name)}</b>`);
   const icons = free.map(logo).join('') + (paid.length ? `<i title="Оренда або купівля" aria-label="Оренда або купівля">€</i>${paid.map(logo).join('')}` : '');
   box.innerHTML = `<div class="row"><h2 class="grow">Де подивитися</h2><small class="mu">JustWatch</small><label class="reg">${esc(region)} ▾<select id="reg" aria-label="Країна">${codes.map((x) => [x, country(x)]).sort((a, b) => a[1].localeCompare(b[1], 'uk')).map(([x, n]) => `<option value="${x}"${x === region ? ' selected' : ''}>${esc(n)}</option>`).join('')}</select></label></div>
-    ${!icons ? '<span class="mu">Онлайн не знайдено</span>' : link ? `<a class="srv" href="${esc(link)}" target="_blank" rel="noopener">${icons}</a>` : `<div class="srv">${icons}</div>`}`;
-  $('#reg').onchange = (e) => { region = e.target.value; write('kino_region', region); drawWhere(res); };
+    ${!icons ? `<span class="mu">${digital > today() ? 'Цифровий реліз: ' + day(digital) : 'Онлайн не знайдено'}</span>` : link ? `<a class="srv" href="${esc(link)}" target="_blank" rel="noopener">${icons}</a>` : `<div class="srv">${icons}</div>`}`;
+  $('#reg').onchange = (e) => { region = e.target.value; write('kino_region', region); drawWhere(res, rel); if (drive.mail) syncMail().catch(() => {}); };
 }
 
+const seasonsOf = (d) => (d.seasons || []).filter((s) => s.season_number > 0 && s.episode_count).map((s) => [s.season_number, s.episode_count]);
+const day = (d) => d.split('-').reverse().join('.');
 const seenCount = (i) => (i.seasons || []).reduce((s, [n]) => s + (i.seen?.[n]?.length || 0), 0);
 const total = (i) => (i.seasons || []).reduce((s, x) => s + x[1], 0);
 function nextEp(i) {
@@ -357,8 +365,10 @@ async function viewPerson(id, alive) {
     const works = (p.known_for_department === 'Acting' ? c.cast || [] : (c.crew || []).filter((x) => ['Director', 'Writer', 'Screenplay', 'Creator'].includes(x.job)))
       .filter((x) => !(x.genre_ids || []).some((g) => g === 10767 || g === 10763))
       .sort((a, b) => b.vote_count - a.vote_count).map((x) => norm(x)).filter((m) => !seen.has(keyOf(m)) && seen.add(keyOf(m))).slice(0, 40);
-    app.innerHTML = `${backBtn}<h1>${esc(p.name)}</h1><div class="grid">${works.map((m) => card(m)).join('')}</div>`;
-    badges();
+    app.innerHTML = `${backBtn}<div class="row sb"><h1>${esc(p.name)}</h1><button class="chip" id="fav"></button></div><div class="grid">${works.map((m) => card(m)).join('')}</div>`;
+    const fav = () => { const on = (db.people || []).some((x) => x.id === p.id); $('#fav').textContent = on ? 'У списку' : 'Додати'; $('#fav').setAttribute('aria-pressed', on); };
+    $('#fav').onclick = () => { const a = db.people || []; db.people = a.some((x) => x.id === p.id) ? a.filter((x) => x.id !== p.id) : [...a, { id: p.id, name: p.name }]; save(); fav(); };
+    fav(); badges();
   } catch (e) { if (alive()) app.innerHTML = backBtn + fail(e); }
 }
 
@@ -377,17 +387,70 @@ function viewDiary() {
     }).join('') : '<p class="note">Тут з\'являться переглянуті фільми. Відкрийте картку фільму й поставте оцінку або натисніть "Вже бачив".</p>');
 }
 
+/* ---------- Новинки ---------- */
+// air: остання серія, що вже вийшла, і дата наступної; seen: уже показані новинки.
+let news = { at: 0, ev: [], air: {}, seen: [], ...read('kino_news', {}) };
+const saveNews = () => write('kino_news', news);
+const shift = (n) => { const d = new Date(today() + 'T12:00'); d.setDate(d.getDate() + n); return new Date(d - d.getTimezoneOffset() * 60000).toISOString().slice(0, 10); };
+const fresh = () => news.ev.map((e) => ({ ...e, m: db.items[e.type + ':' + e.id] })).filter((e) => e.m && (e.type === 'tv' ? !e.m.seen?.[e.s]?.includes(e.e) : e.m.want));
+const released = () => fresh().filter((e) => e.date <= today() && e.date >= shift(-30)).sort((a, b) => b.date.localeCompare(a.date));
+function drawBell() { const b = $('#bell'); if (b) b.classList.toggle('dot', released().some((e) => !news.seen.includes(e.key))); }
+// Наступна непереглянута серія ще не вийшла?
+function waits(i) {
+  const a = news.air[i.id], n = nextEp(i);
+  return a && n && (n[0] > a[0] || (n[0] === a[0] && n[1] > a[1])) ? a : null;
+}
+let looking = null;
+function refreshNews(force = false) {
+  if (looking) return looking;
+  const list = trackedItems(db);
+  if (!keys.tmdb || !list.length || (!force && Date.now() - news.at < 12 * 36e5)) return Promise.resolve(false);
+  if (force) memo.clear();
+  looking = (async () => {
+    const ev = [], air = {}; let bad = 0, changed = false;
+    await pool(list, 6, async (i) => {
+      try {
+        const d = await tmdb(newsPath(i), i.type === 'tv' ? { language: 'en-US' } : {});
+        ev.push(...newsFor(i, d, region));
+        if (i.type !== 'tv') return;
+        const l = d.last_episode_to_air; if (l) air[i.id] = [l.season_number, l.episode_number, d.next_episode_to_air?.air_date || ''];
+        const s = seasonsOf(d), cur = db.items[keyOf(i)];
+        if (cur && JSON.stringify(s) !== JSON.stringify(cur.seasons)) { cur.seasons = s; changed = true; }
+      } catch { bad++; }
+    });
+    if (bad > list.length / 2) return false;
+    if (changed) save();
+    news = { at: Date.now(), ev, air, seen: news.seen.filter((k) => ev.some((e) => e.key === k)) }; saveNews(); drawBell();
+    return true;
+  })().finally(() => { looking = null; });
+  return looking;
+}
+function viewNews(alive) {
+  drawNav('search');
+  const draw = (busyNow) => {
+    const out = released(), soon = fresh().filter((e) => e.date > today()).sort((a, b) => a.date.localeCompare(b.date));
+    const row = (e) => `<a class="day" href="${href(e.m)}">${pic(e.m, 154)}<span class="stack grow" style="gap:2px">${names(e.m)}<span class="mu">${newsText(e)}</span></span><span class="${news.seen.includes(e.key) || e.date > today() ? 'mu' : 'ac'}">${e.date === today() ? 'Сьогодні' : day(e.date)}</span></a>`;
+    app.innerHTML = `${backBtn}<h1>Новинки</h1>${busyNow ? '<p class="mu">Оновлюю...</p>' : ''}${out.length ? '<h2>Вийшло</h2>' + out.map(row).join('') : ''}${soon.length ? '<h2>Скоро</h2>' + soon.map(row).join('') : ''}${!out.length && !soon.length && !busyNow ? '<p class="note">Поки нічого нового. Тут з\'являться нові серії ваших серіалів і цифрові релізи фільмів із "Хочу подивитися".</p>' : ''}
+      ${busyNow ? '' : `<button class="btn" id="upd">Оновити</button>${drive.mail ? '' : '<p class="mu">Листи про новинки можна ввімкнути в <a href="#/settings">налаштуваннях</a>.</p>'}`}`;
+    $('#upd')?.addEventListener('click', () => load(true));
+    if (!busyNow) { news.seen = [...new Set([...news.seen, ...out.map((e) => e.key)])]; saveNews(); }
+  };
+  const known = new Set(news.ev.map((e) => e.type + ':' + e.id)), extra = news.size !== trackedItems(db).length;
+  const load = async (force) => { draw(true); await refreshNews(force); if (alive()) { news.size = trackedItems(db).length; saveNews(); draw(false); } };
+  load(extra || !known.size);
+}
+
 /* ---------- Серіали ---------- */
 function viewSeries() {
   drawNav('series');
   const mine = items((i) => i.type === 'tv' && (i.want || seenCount(i)));
   const line = (i) => {
-    const n = nextEp(i), s = seenCount(i), t = total(i);
-    return `<a class="day" href="${href(i)}">${pic(i, 154)}<span class="stack grow" style="gap:2px">${names(i)}<span class="${n ? 'ac' : 'mu'}">${!s ? 'Ще не починали' : n ? `Далі: сезон ${n[0]}, серія ${n[1]}` : 'Усе переглянуто'}</span>${t ? `<span class="mu">${s} з ${plural(t, 'серії', 'серій', 'серій')}</span>` : ''}<span class="bar"><i style="width:${t ? Math.round(s / t * 100) : 0}%"></i></span></span></a>`;
+    const n = nextEp(i), s = seenCount(i), t = total(i), w = waits(i);
+    return `<a class="day" href="${href(i)}">${pic(i, 154)}<span class="stack grow" style="gap:2px">${names(i)}<span class="${n ? 'ac' : 'mu'}">${!s ? 'Ще не починали' : w ? (w[2] ? 'Наступна серія: ' + day(w[2]) : 'Чекаємо на нові серії') : n ? `Далі: сезон ${n[0]}, серія ${n[1]}` : 'Усе переглянуто'}</span>${t ? `<span class="mu">${s} з ${plural(t, 'серії', 'серій', 'серій')}</span>` : ''}<span class="bar"><i style="width:${t ? Math.round(s / t * 100) : 0}%"></i></span></span></a>`;
   };
   const part = (h, a) => (a.length ? `<h2>${h}</h2>${a.map(line).join('')}` : '');
-  const go = mine.filter((i) => seenCount(i) && nextEp(i)), plan = mine.filter((i) => !seenCount(i)), done = mine.filter((i) => seenCount(i) && !nextEp(i));
-  app.innerHTML = '<h1>Серіали</h1>' + (mine.length ? part('Дивлюся', go) + part('У планах', plan) + part('Завершені', done)
+  const go = mine.filter((i) => seenCount(i) && nextEp(i) && !waits(i)), wait = mine.filter((i) => seenCount(i) && waits(i)), plan = mine.filter((i) => !seenCount(i)), done = mine.filter((i) => seenCount(i) && !nextEp(i));
+  app.innerHTML = '<h1>Серіали</h1>' + (mine.length ? part('Дивлюся', go) + part('Чекаю на нові серії', wait) + part('У планах', plan) + part('Завершені', done)
     : '<p class="note">Знайдіть серіал у пошуку й позначте першу переглянуту серію. Він з\'явиться тут.</p>');
 }
 
@@ -400,7 +463,7 @@ function viewLists() {
   const want = items((i) => i.want).reverse();
   app.innerHTML = `<div class="row sb"><h1>Хочу подивитися</h1><span class="mu">${want.length || ''}</span></div>
     ${want.length ? `<button class="btn p" id="roll">Обери за мене</button><div class="grid s">${want.slice(0, 6).map((m) => card(m, false)).join('')}</div>${want.length > 6 ? '<a class="link" href="#/list/want">Показати всі</a>' : ''}` : '<p class="note">Список порожній. Натисніть "Хочу подивитися" на картці фільму.</p>'}
-    <h2>Мої списки</h2><div class="list">${db.lists.map((l) => `<a class="line" href="#/list/${esc(l.id)}"><span>${esc(l.name)}</span><small class="mu">${items((i) => i.lists?.includes(l.id)).length}</small></a>`).join('')}</div><button class="link" id="add">+ Новий список</button>`;
+    <h2>Мої списки</h2><div class="list">${db.lists.map((l) => `<a class="line" href="#/list/${esc(l.id)}"><span>${esc(l.name)}</span><small class="mu">${items((i) => i.lists?.includes(l.id)).length}</small></a>`).join('')}</div><button class="link" id="add">+ Новий список</button>${db.people?.length ? `<h2>Режисери й актори</h2><div class="list">${db.people.map((p) => `<a class="line" href="#/person/${Number(p.id)}"><span>${esc(p.name)}</span></a>`).join('')}</div>` : ''}`;
   $('#roll')?.addEventListener('click', () => { location.hash = href(want[Math.floor(Math.random() * want.length)]); });
   $('#add').onclick = () => nameDialog('Новий список', '', (n) => { addList(n); viewLists(); });
 }
@@ -423,7 +486,8 @@ function viewList(id) {
 /* ---------- Налаштування ---------- */
 function validBackup(d) {
   if (!d || d.v !== 1 || typeof d.items !== 'object' || !d.items || !Array.isArray(d.lists)) return null;
-  const out = { v: 1, items: {}, lists: d.lists.filter((l) => l && l.id && l.name).map((l) => ({ id: String(l.id).replace(/[^\w]/g, ''), name: String(l.name).slice(0, 60) })) };
+  const out = { v: 1, items: {}, lists: d.lists.filter((l) => l && l.id && l.name).map((l) => ({ id: String(l.id).replace(/[^\w]/g, ''), name: String(l.name).slice(0, 60) })),
+    people: (Array.isArray(d.people) ? d.people : []).filter((p) => p && Number.isInteger(p.id)).map((p) => ({ id: p.id, name: String(p.name || '').slice(0, 100) })) };
   for (const i of Object.values(d.items)) {
     if (!i || !['movie', 'tv'].includes(i.type) || !Number.isInteger(i.id)) continue;
     const seen = {};
@@ -443,7 +507,7 @@ function viewSettings(first = false) {
     <form id="kf" class="stack" style="gap:12px;max-width:560px"><label class="stack">Ключ TMDB<input type="password" name="tmdb" autocomplete="off" spellcheck="false" value="${esc(keys.tmdb)}"></label><p id="st-tmdb" class="mu" role="status"></p><a href="https://www.themoviedb.org/settings/api" target="_blank" rel="noopener">Отримати ключ TMDB</a>
     <label class="stack">Ключ OMDb<input type="password" name="omdb" autocomplete="off" spellcheck="false" value="${esc(keys.omdb)}"></label><p id="st-omdb" class="mu" role="status"></p><a href="https://www.omdbapi.com/apikey.aspx" target="_blank" rel="noopener">Отримати ключ OMDb</a>
     <button class="btn p">Зберегти ключі</button><p class="mu">Ключі зберігаються лише в цьому браузері й надсилаються тільки до TMDB та OMDb.</p></form>
-    ${first ? '' : `<section id="drive" class="stack" style="gap:12px;max-width:560px"></section><h2>Копія у файл</h2><p class="mu">Оцінки зберігаються в цьому браузері. Якщо очистити його дані, вони зникнуть. Ключі до копії не потрапляють.</p>
+    ${first ? '' : `<section id="drive" class="stack" style="gap:12px;max-width:560px"></section><h2>Перенесення</h2><a class="btn" style="max-width:560px" href="#/import">Перенести з Kinorium</a><h2>Копія у файл</h2><p class="mu">Оцінки зберігаються в цьому браузері. Якщо очистити його дані, вони зникнуть. Ключі до копії не потрапляють.</p>
     <div class="two" style="max-width:560px"><button class="btn" id="exp">Зберегти копію</button><button class="btn" id="imp">Відновити</button></div><input type="file" id="file" accept="application/json,.json" hidden>`}
     <h2>Про застосунок</h2><p class="mu">Дані та постери: TMDB. Оцінки IMDb: через OMDb. Де подивитися: JustWatch.<br><span lang="en">This product uses the TMDB API but is not endorsed or certified by TMDB.</span></p>`;
   const mark = (id, bad, good) => { const p = $(id); if (!p) return; p.textContent = bad || good; p.style.color = bad ? '#FF9B8F' : 'var(--ok)'; };
@@ -462,7 +526,7 @@ function viewSettings(first = false) {
     memo.clear(); omdbStop = false;
     try {
       await tmdb('/configuration');
-      write('kino_keys', keys); navigator.storage?.persist?.();
+      write('kino_keys', keys); if (drive.mail) syncMail().catch(() => {}); navigator.storage?.persist?.();
       const bad = await status();
       if (first || !bad) toast(bad || 'Ключі збережено'); if (first) route(); else if (!bad) location.hash = '#/';
     } catch (err) { keys = old; mark('#st-tmdb', err.message); }
@@ -504,6 +568,7 @@ async function callDrive(action, more = {}, to = drive) {
   if (j.ok) return j;
   throw new ApiError(j.error === 'secret' ? 'Секретний код не збігається. Скопіюйте скрипт ще раз і розгорніть нову версію.' : 'Скрипт на Google Drive повернув помилку: ' + (j.detail || j.error));
 }
+const syncMail = (on = true) => callDrive('notify', on ? { on, tmdb: keys.tmdb, region, tz: Intl.DateTimeFormat().resolvedOptions().timeZone, app: location.origin + location.pathname } : { on });
 let backing = false;
 async function backup(manual = false) {
   if (!drive.on || backing || !Object.keys(db.items).length || (!manual && drive.day === today())) return false;
@@ -524,12 +589,12 @@ const copy = async (t, ok) => { try { await navigator.clipboard.writeText(t); to
 function drawDrive(note = '') {
   const box = $('#drive'); if (!box) return;
   if (!drive.on) {
-    box.innerHTML = `<h2>Щоденна копія на Google Drive</h2><p class="mu">Один раз налаштуйте свій скрипт Google. Зручніше робити це на комп'ютері.</p>
+    box.innerHTML = `<h2>Google Drive і нагадування</h2><p class="mu">Щоденна копія та листи про нові серії й цифрові релізи. Один раз налаштуйте свій скрипт Google. Зручніше робити це на комп'ютері.</p>
       <ol class="soft"><li>Скопіюйте скрипт кнопкою нижче.</li><li>Відкрийте <a href="https://script.google.com/home/projects/create" target="_blank" rel="noopener">новий проєкт Apps Script</a>, замініть увесь текст на скопійований і збережіть.</li><li>Deploy, New deployment, тип Web app. Execute as: Me. Who has access: Anyone.</li><li>Підтвердьте доступ і скопіюйте адресу Web app, що закінчується на /exec.</li><li>Вставте її тут.</li></ol>
       <button class="btn" id="gs">Скопіювати скрипт</button><form id="df" class="stack" style="gap:12px"><label class="stack">Адреса скрипта або код підключення з іншого пристрою<input type="password" name="url" autocomplete="off" spellcheck="false" required></label><button class="btn p">Підключити</button></form><p id="dn" role="status" style="color:#FF9B8F">${esc(note)}</p>`;
     $('#gs').onclick = async () => {
       if (!drive.secret) { drive.secret = rnd(40); saveDrive(); }
-      try { const r = await fetch('drive_backup.gs.txt'); if (!r.ok) throw 0; copy((await r.text()).replace('__SECRET__', drive.secret), 'Скрипт скопійовано'); } catch { toast('Не вдалося завантажити скрипт. Спробуйте ще раз.'); }
+      try { const r = await fetch('drive_backup.gs.txt'); const x = await fetch('news.js'); if (!r.ok || !x.ok) throw 0; const extra = await x.text(); copy((await r.text()).replace('__SECRET__', drive.secret) + '\n' + extra.replace("'use strict';\n", ''), 'Скрипт скопійовано'); } catch { toast('Не вдалося завантажити скрипт. Спробуйте ще раз.'); }
     };
     $('#df').onsubmit = async (e) => {
       e.preventDefault();
@@ -546,7 +611,13 @@ function drawDrive(note = '') {
     return;
   }
   box.innerHTML = `<h2>Щоденна копія на Google Drive</h2><p class="mu">${drive.time ? 'Остання копія: ' + esc(new Date(drive.time).toLocaleString('uk-UA', { dateStyle: 'long', timeStyle: 'short' })) : 'Копій ще не було: щоденник порожній.'}<br>Папка: ${esc(drive.path)}<br>Копія зберігається раз на день, коли ви відкриваєте застосунок.</p>${drive.error ? `<p style="color:#FF9B8F">${esc(drive.error)}</p>` : ''}
-    <div class="two"><button class="btn" id="dnow">Зберегти зараз</button><button class="btn" id="dget">Відновити з Drive</button></div><button class="link" id="dcode">Скопіювати код для іншого пристрою</button><button class="link" id="doff">Вимкнути</button>`;
+    <div class="two"><button class="btn" id="dnow">Зберегти зараз</button><button class="btn" id="dget">Відновити з Drive</button></div><button class="link" id="dcode">Скопіювати код для іншого пристрою</button><h2>Нагадування на пошту</h2><p class="mu">Щоранку скрипт перевіряє новинки за останньою копією та надсилає лист, якщо щось вийшло. Для цього ключ TMDB зберігається у вашому скрипті.</p><div class="two"><button class="btn${drive.mail ? '' : ' p'}" id="mon">${drive.mail ? 'Вимкнути листи' : 'Увімкнути листи'}</button><button class="btn" id="mtest"${drive.mail ? '' : ' disabled'}>Тестовий лист</button></div><button class="link" id="doff">Від'єднати Google Drive</button>`;
+  $('#mon').onclick = async (e) => {
+    e.target.disabled = true; const on = !drive.mail;
+    try { if (on) await backup(true); await syncMail(on); drive.mail = on; saveDrive(); toast(on ? 'Листи ввімкнено' : 'Листи вимкнено'); } catch (x) { toast(x.message); }
+    drawDrive();
+  };
+  $('#mtest').onclick = async (e) => { e.target.disabled = true; try { await callDrive('test'); toast('Лист надіслано на вашу пошту Google'); } catch (x) { toast(x.message); } if (e.target.isConnected) e.target.disabled = false; };
   $('#dnow').onclick = async (e) => {
     if (!Object.keys(db.items).length) return toast('Щоденник порожній, копіювати нічого');
     e.target.disabled = true; const ok = await backup(true); drawDrive(); if (ok) toast('Копію збережено');
@@ -563,7 +634,7 @@ function drawDrive(note = '') {
     if (e.target.isConnected) e.target.disabled = false;
   };
   $('#dcode').onclick = () => copy(drive.url + '#' + drive.secret, 'Код скопійовано. Не показуйте його нікому.');
-  $('#doff').onclick = () => { drive.on = false; saveDrive(); drawDrive(); toast('Щоденну копію вимкнено. Файли на Drive залишилися.'); };
+  $('#doff').onclick = async () => { if (drive.mail) { try { await syncMail(false); } catch { return toast('Не вдалося вимкнути листи. Спробуйте ще раз.'); } drive.mail = false; } drive.on = false; saveDrive(); drawDrive(); toast('Щоденну копію вимкнено. Файли на Drive залишилися.'); };
 }
 
 /* ---------- Навігація ---------- */
@@ -584,6 +655,8 @@ function route() {
   else if (a === 'lists') viewLists();
   else if (a === 'list' && b) viewList(b);
   else if (a === 'settings') viewSettings();
+  else if (a === 'news') viewNews(alive);
+  else if (a === 'import') viewImport();
   else viewHome();
   const y = ['movie', 'tv', 'person'].includes(a) ? 0 : scrolls[h] || 0;
   scrollTo(0, y);
@@ -604,3 +677,4 @@ addEventListener('storage', (e) => { if (e.key === 'kino_data') { db = read('kin
 if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js');
 route();
 backup();
+refreshNews();
