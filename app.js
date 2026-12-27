@@ -305,11 +305,12 @@ function services(...groups) {
 function drawWhere(res) {
   const box = $('#where'); if (!box) return;
   const c = res[region] || {}, codes = [...new Set([region, 'ES', 'UA', ...Object.keys(res)])].filter((x) => /^[A-Z]{2}$/.test(x));
-  const rows = [['За підпискою', services(c.flatrate || [])], ['Безкоштовно', services(c.free || [], c.ads || [])], ['Оренда або купівля', services(c.rent || [], c.buy || [])]].filter((x) => x[1].length);
+  const free = services(c.flatrate || [], c.free || [], c.ads || []), paid = services(c.rent || [], c.buy || []);
   const link = /^https:\/\/www\.themoviedb\.org\//.test(c.link || '') ? c.link : '';
-  box.innerHTML = `<div class="row sb"><h2>Де подивитися</h2><select id="reg" aria-label="Країна">${codes.map((x) => [x, country(x)]).sort((a, b) => a[1].localeCompare(b[1], 'uk')).map(([x, n]) => `<option value="${x}"${x === region ? ' selected' : ''}>${esc(n)}</option>`).join('')}</select></div>
-    ${rows.length ? rows.map(([h, a]) => `<div class="stack" style="gap:6px"><span class="mu">${h}</span><div class="srv">${a.map((p) => `<span>${/^\/[\w.-]+$/.test(p.logo_path || '') ? `<img src="https://image.tmdb.org/t/p/w92${p.logo_path}" alt="" loading="lazy">` : ''}${esc(p.provider_name)}</span>`).join('')}</div></div>`).join('') : `<p class="note">Для цієї країни онлайн-сервісів не знайдено.</p>`}
-    <div class="row sb">${link ? `<a class="link" style="display:flex;align-items:center" href="${esc(link)}" target="_blank" rel="noopener">Посилання на сервіси</a>` : '<span></span>'}<small class="mu">Дані: JustWatch</small></div>`;
+  const logo = (p) => (/^\/[\w.-]+$/.test(p.logo_path || '') ? `<img src="https://image.tmdb.org/t/p/w92${p.logo_path}" alt="${esc(p.provider_name)}" title="${esc(p.provider_name)}" loading="lazy">` : `<b>${esc(p.provider_name)}</b>`);
+  const icons = free.map(logo).join('') + (paid.length ? `<i title="Оренда або купівля" aria-label="Оренда або купівля">€</i>${paid.map(logo).join('')}` : '');
+  box.innerHTML = `<div class="row"><h2 class="grow">Де подивитися</h2><small class="mu">JustWatch</small><label class="reg">${esc(region)} ▾<select id="reg" aria-label="Країна">${codes.map((x) => [x, country(x)]).sort((a, b) => a[1].localeCompare(b[1], 'uk')).map(([x, n]) => `<option value="${x}"${x === region ? ' selected' : ''}>${esc(n)}</option>`).join('')}</select></label></div>
+    ${!icons ? '<span class="mu">Онлайн не знайдено</span>' : link ? `<a class="srv" href="${esc(link)}" target="_blank" rel="noopener">${icons}</a>` : `<div class="srv">${icons}</div>`}`;
   $('#reg').onchange = (e) => { region = e.target.value; write('kino_region', region); drawWhere(res); };
 }
 
