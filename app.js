@@ -1,6 +1,7 @@
 'use strict';
 /* Кінощоденник. Оцінки, списки та ключі зберігаються лише у цьому браузері (localStorage). */
 
+const VERSION = '14';
 const $ = (s, el = document) => el.querySelector(s);
 const app = $('#app'), dlg = $('#dlg');
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -375,11 +376,11 @@ async function viewTitle(type, id, alive) {
     $('#sc').textContent = i.score ? i.score + ' з 10' : 'ще немає';
     app.querySelectorAll('[data-n]').forEach((b) => b.setAttribute('aria-pressed', +b.dataset.n === i.score));
     const times = i.again?.length ? ` <span class="mu">(${i.again.length + 1})</span>` : '', b = (id, t) => `<button class="link" id="${id}">${t}</button>`;
-    $('#when').innerHTML = (i.drop && type === 'movie' ? `<div class="row acts"><span class="mu">Кинув</span>${b('undrop', 'Продовжити')}${b('seen', 'Додивився')}`
+    $('#when').innerHTML = (i.drop ? `<div class="row acts"><span class="mu">Кинув</span>${b('undrop', 'Продовжити')}${type === 'movie' ? b('seen', 'Додивився') : ''}`
       : isNo(i) && !watched(i) && !i.drop ? `<div class="row acts"><span class="mu">Не цікавить</span>${b('yes', 'Повернути')}`
       : i.date ? `<div class="row sb"><label class="mu" for="d">Дата перегляду${times}</label><input id="d" type="date" value="${esc(i.date)}" max="${today()}"></div><div class="row acts">${b('more1', 'Ще раз')}${b('nodate', 'Без дати')}${b('nod', 'Прибрати')}`
       : i.old || i.score ? `<div class="row acts"><span class="mu">${i.old ? 'Бачив раніше' : 'Без дати'}</span>${b('seen', 'Вказати дату')}${i.old ? b('nod', 'Прибрати') : ''}`
-      : `<div class="row acts">${b('seen', type === 'tv' ? 'Бачив усе' : 'Вже бачив')}${b('early', 'Бачив раніше')}${type === 'movie' ? b('drop', 'Кинув') : ''}${seenCount(i) ? '' : b('no', 'Не цікавить')}`) + `${b('note', i.note ? 'Нотатка' : '+ Нотатка')}</div>${i.note ? `<p class="soft" style="white-space:pre-wrap">${esc(i.note)}</p>` : ''}`;
+      : `<div class="row acts">${b('seen', type === 'tv' ? 'Бачив усе' : 'Вже бачив')}${b('early', 'Бачив раніше')}${seenCount(i) ? '' : b('no', 'Не цікавить')}`) + `${i.drop || isNo(i) || (type === 'tv' && allSeen(i)) ? '' : b('drop', 'Кинув')}${b('note', i.note ? 'Нотатка' : '+ Нотатка')}</div>${i.note ? `<p class="soft" style="white-space:pre-wrap">${esc(i.note)}</p>` : ''}`;
     const on = (id, f) => $(id)?.addEventListener('click', f);
     on('#seen', () => { update(m, (x) => { if (!watched(x)) wholeShow(x); x.date = today(); x.old = false; x.want = false; delete x.drop; unNo(x); }); again(); });
     on('#early', () => { update(m, (x) => { wholeShow(x); x.old = true; x.want = false; delete x.drop; unNo(x); }); again(); });
@@ -407,7 +408,7 @@ async function viewTitle(type, id, alive) {
   draw();
   imdb(type, id, en.external_ids?.imdb_id).then((v) => { if (alive() && v && $('#im')) $('#im').textContent = 'IMDb ' + num(v); });
   drawWhere(en['watch/providers']?.results || {}, en.release_dates?.results);
-  if (type === 'tv') redrawEps = episodes(m, cur, alive, { changed: draw, dropIt, resume }) || redrawEps;
+  if (type === 'tv') redrawEps = episodes(m, cur, alive, draw) || redrawEps;
 }
 
 /* Де подивитися: дані JustWatch через TMDB, окремо для кожної країни. */
@@ -446,7 +447,7 @@ function nextEp(i) {
 }
 // Переглянуто все, що вже вийшло.
 const allSeen = (i) => seenCount(i) > 0 && (!nextEp(i) || !!waits(i));
-function episodes(m, cur, alive, { changed, dropIt, resume }) {
+function episodes(m, cur, alive, changed) {
   const box = $('#eps');
   if (!m.seasons.length) return;
   let season = (nextEp({ ...cur(), seasons: m.seasons }) || m.seasons[m.seasons.length - 1])[0], run = 0;
@@ -460,13 +461,12 @@ function episodes(m, cur, alive, { changed, dropIt, resume }) {
     const all = seen.length > 0 && list.every(([e, , air]) => seen.includes(e) || (air && air > today()));
     box.innerHTML = `<div class="row sb"><h2>Серії</h2><span class="${i.drop ? 'mu' : 'ac'}">${i.drop ? 'Кинув' : 'Переглянуто'} ${seenCount(i)} з ${plural(total(i), 'серії', 'серій', 'серій')}</span></div>
       <div class="chips">${m.seasons.map(([s]) => `<button class="chip" data-s="${s}" aria-pressed="${s === season}">Сезон ${s}</button>`).join('')}</div>
-      <div class="row acts"><button class="link" id="whole">${all ? 'Зняти позначки' : 'Позначити весь сезон'}</button>${i.drop ? '<button class="link" id="undrop">Продовжити</button>' : `${db.items[keyOf(m)] && !m.end ? `<button class="link" id="mute">${i.mute ? 'Стежити' : 'Не стежити'}</button>` : ''}${nx ? '<button class="link" id="drop">Кинув</button>' : ''}`}</div>
+      <div class="row acts"><button class="link" id="whole">${all ? 'Зняти позначки' : 'Позначити весь сезон'}</button>${db.items[keyOf(m)] && !m.end && !i.drop ? `<button class="link" id="mute">${i.mute ? 'Стежити' : 'Не стежити'}</button>` : ''}</div>
       <div class="list">${list.map(([e, name, air]) => {
         const done = seen.includes(e), soon = !done && air && air > today();
         const plain = !name || /^(Серія|Епізод|Episode) \d+$/i.test(name);
         return `<button class="line" data-e="${e}" aria-pressed="${done}"><span>${plain ? 'Серія ' + e : e + '. ' + esc(name)}</span><small style="color:var(--${done ? 'ok' : nx && nx[0] === season && nx[1] === e ? 'ac' : 'mu'})">${done ? 'Переглянуто' : soon ? 'Вийде ' + esc(air.split('-').reverse().join('.')) : nx && nx[0] === season && nx[1] === e ? 'Наступна' : 'Не бачив'}</small></button>`;
       }).join('')}</div>`;
-    $('#drop')?.addEventListener('click', dropIt); $('#undrop')?.addEventListener('click', resume);
     $('#mute')?.addEventListener('click', () => {
       const off = !cur().mute; update(m, (x) => { if (off) x.mute = true; else delete x.mute; }); draw();
       toast(off ? 'Нагадувань про цей серіал не буде' : 'Нагадаємо про нові серії'); if (!off) refreshNews(true);
@@ -706,7 +706,7 @@ function viewSettings(first = false) {
     <button class="btn p">Зберегти ключі</button><p class="mu">Ключі зберігаються лише в цьому браузері й надсилаються тільки до TMDB та OMDb.</p></form>
     ${first ? '' : `<section id="drive" class="stack" style="gap:12px;max-width:560px"></section><h2>Сервіси</h2><a class="btn" style="max-width:560px" href="#/services">Мої сервіси: ${myServices().length ? 'змінити' : 'вибрати'}</a><h2>Перенесення</h2><a class="btn" style="max-width:560px" href="#/import">Перенести з Kinorium</a><h2>Копія у файл</h2><p class="mu">Оцінки зберігаються в цьому браузері. Якщо очистити його дані, вони зникнуть. Ключі до копії не потрапляють.</p>
     <div class="two" style="max-width:560px"><button class="btn" id="exp">Зберегти копію</button><button class="btn" id="imp">Відновити</button></div><input type="file" id="file" accept="application/json,.json" hidden>`}
-    <h2>Про застосунок</h2><p class="mu">Дані та постери: TMDB. Оцінки IMDb: через OMDb. Де подивитися: JustWatch.<br><span lang="en">This product uses the TMDB API but is not endorsed or certified by TMDB.</span></p>`;
+    <h2>Про застосунок</h2><p class="mu">Версія ${VERSION}.<br>Дані та постери: TMDB. Оцінки IMDb: через OMDb. Де подивитися: JustWatch.<br><span lang="en">This product uses the TMDB API but is not endorsed or certified by TMDB.</span></p>`;
   const mark = (id, bad, good) => { const p = $(id); if (!p) return; p.textContent = bad || good; p.style.color = bad ? '#FF9B8F' : 'var(--ok)'; };
   const status = async () => {
     const o = keys.omdb;
