@@ -1,7 +1,7 @@
 'use strict';
 /* Кінощоденник. Оцінки, списки та ключі зберігаються лише у цьому браузері (localStorage). */
 
-const VERSION = '27';
+const VERSION = '28';
 const $ = (s, el = document) => el.querySelector(s);
 const app = $('#app'), dlg = $('#dlg');
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -462,6 +462,8 @@ async function viewTitle(type, id, alive) {
   const draw = () => {
     if (!alive()) return;
     const i = cur();
+    // Уже дивиться: "Хочу подивитися" тут зайве.
+    $('#want').style.display = !i.want && !i.drop && (i.start || (seenCount(i) > 0 && !allSeen(i))) ? 'none' : '';
     $('#want').textContent = i.want ? 'У планах' : watched(i) || allSeen(i) ? 'Передивитися' : 'Хочу подивитися';
     $('#want').classList.toggle('p', !i.want && !watched(i) && !seenCount(i)); $('#want').setAttribute('aria-pressed', !!i.want);
     $('#tolist').textContent = i.lists?.length ? 'У списках: ' + i.lists.length : 'У список';
@@ -598,7 +600,7 @@ function episodes(m, cur, alive, changed) {
     }; });
     $('#whole').onclick = () => {
       if (!all) return set(() => list.filter(([, , air]) => !air || air <= today()).map(([e]) => e));
-      undoable(m, (x) => { x.seen = { ...x.seen, [season]: [] }; }, 'Позначки сезону знято', draw); draw();
+      undoable(m, (x) => { x.seen = { ...x.seen, [season]: [] }; }, 'Позначки сезону знято', () => { changed(); draw(); }); changed(); draw();
     };
   };
   draw();
