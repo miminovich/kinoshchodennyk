@@ -1,7 +1,7 @@
 'use strict';
 /* Кінощоденник. Оцінки, списки та ключі зберігаються лише у цьому браузері (localStorage). */
 
-const VERSION = '24';
+const VERSION = '25';
 const $ = (s, el = document) => el.querySelector(s);
 const app = $('#app'), dlg = $('#dlg');
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -118,10 +118,47 @@ function imdb(type, id, imdbId) {
 }
 
 /* ---------- Дані фільму ---------- */
+const langs = new Map(); // мова оригіналу, відома з відповідей TMDB
+let ukNames = read('kino_uk', {}); // "movie:1" -> [українська назва або '', мова оригіналу, час]
+const langOf = (m) => langs.get(keyOf(m)) || ukNames[keyOf(m)]?.[1] || '';
+// Англомовне показуємо англійською, решту перекладом з оригіналом у дужках. Без українського перекладу беремо англійський.
+function title(m) {
+  if (langOf(m) === 'en') return [m.t, ''];
+  const main = ukNames[keyOf(m)]?.[0] || m.en || m.t;
+  return [main, main === m.t ? '' : m.t];
+}
+const nameOf = (m) => title(m)[0];
+function ukName(m, r) {
+  const x = r.title || r.name || '', l = r.original_language || langOf(m);
+  if (l) langs.set(keyOf(m), l);
+  ukNames[keyOf(m)] = [l !== 'en' && cyr(x) ? x : '', l, Date.now()];
+}
+// Українські назви дочитуємо лише для неангломовних фільмів, які вже є на екрані або в щоденнику.
+const nameQueue = new Map(); let naming = false;
+const noName = (m) => { const c = ukNames[keyOf(m)]; return langOf(m) !== 'en' && (!c || (!c[0] && Date.now() - c[2] > 30 * 864e5)); };
+async function readNames() {
+  if (naming || !keys.tmdb) return;
+  naming = true;
+  while (nameQueue.size) {
+    const part = [...nameQueue.values()].slice(0, 12);
+    await Promise.all(part.map(async (m) => {
+      try { ukName(m, await tmdb(`/${m.type}/${m.id}`, { language: 'uk-UA' })); } catch (e) { if (e.net) nameQueue.clear(); }
+      nameQueue.delete(keyOf(m));
+      document.querySelectorAll(`[data-nm="${keyOf(m)}"]`).forEach((el) => { el.innerHTML = nameHtml(m, el.dataset.big, 'one' in el.dataset); });
+    }));
+  }
+  ukNames = Object.fromEntries(Object.entries(ukNames).sort((a, b) => b[1][2] - a[1][2]).slice(0, 1500)); write('kino_uk', ukNames);
+  naming = false;
+}
+const wantName = (m) => { if (noName(m)) { nameQueue.set(keyOf(m), m); setTimeout(readNames, 0); } };
+const nameHtml = (m, big, one) => { const [a, b] = title(m); return (big ? `<h1>${esc(a)}</h1>` : `<b>${esc(a)}</b>`) + (b && !one ? `<span class="${big ? 'mu' : 'soft'}"${big ? ' style="font-size:17px"' : ''}>(${esc(b)})</span>` : ''); };
+const names = (m, big = '', one = false) => { wantName(m); return `<span class="nm" data-nm="${keyOf(m)}"${big ? ' data-big="1"' : ''}${one ? ' data-one' : ''}>${nameHtml(m, big, one)}</span>`; };
+
 // Запитуємо англійською: title - англійська назва, original_title - оригінальна.
 function norm(r, type = r.media_type || 'movie') {
   const orig = r.original_title || r.original_name || r.title || r.name || '';
   const eng = r.title || r.name || '';
+  if (r.original_language) langs.set(type + ':' + r.id, r.original_language);
   return {
     type, id: r.id, t: orig, en: r.original_language !== 'en' && eng && eng !== orig ? eng : '',
     year: (r.release_date || r.first_air_date || '').slice(0, 4), poster: r.poster_path || ''
@@ -131,15 +168,14 @@ const country = (() => {
   try { const d = new Intl.DisplayNames(['uk'], { type: 'region' }); return (c) => d.of(c); } catch { return (c) => c; }
 })();
 const pic = (m, size = 342, badge = false) => `<span class="pic">${m.poster
-  ? `<img src="https://image.tmdb.org/t/p/w${size}${esc(m.poster)}" alt="" loading="lazy">` : `<i>${esc(m.t)}</i>`}${badge ? `<span class="badge" data-imdb="${m.type}:${Number(m.id)}"></span>` : ''}</span>`;
+  ? `<img src="https://image.tmdb.org/t/p/w${size}${esc(m.poster)}" alt="" loading="lazy">` : `<i>${esc(nameOf(m))}</i>`}${badge ? `<span class="badge" data-imdb="${m.type}:${Number(m.id)}"></span>` : ''}</span>`;
 const href = (m) => `#/${m.type}/${Number(m.id)}`;
-const names = (m) => `<b>${esc(m.t)}</b>${m.en ? `<span class="soft">(${esc(m.en)})</span>` : ''}`;
 const shown = new Map(); // фільми на екрані: потрібні кнопці-закладці
 const wantLabel = (on) => (on ? 'Прибрати з "Хочу подивитися"' : 'Хочу подивитися');
-const card = (m, badge = true, hide = false, note = '') => {
+const card = (m, badge = true, hide = false, note = '', gold = false) => {
   const k = keyOf(m), on = !!db.items[k]?.want;
   shown.set(k, m);
-  return `<div class="card"><a href="${href(m)}">${pic(m, 342, badge)}${names(m)}${note || m.year ? `<span class="mu">${note ? esc(note) : esc(m.year) + (m.type === 'tv' ? ', серіал' : '')}</span>` : ''}</a><button class="quick" data-want="${k}" aria-pressed="${on}" aria-label="${esc(wantLabel(on))}: ${esc(m.t)}"><svg aria-hidden="true" width="12" height="16" viewBox="4.5 2.5 15 20"><path d="M6 4h12v17l-6-4.5L6 21Z"/></svg></button>${hide ? `<button class="quick no" data-no="${k}" aria-label="Не цікавить: ${esc(m.t)}"><svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24"><path d="m6 6 12 12M18 6 6 18"/></svg></button>` : ''}</div>`;
+  return `<div class="card"><a href="${href(m)}">${pic(m, 342, badge)}${names(m)}${note || m.year ? `<span class="${gold ? 'ac' : 'mu'}">${note ? esc(note) : esc(m.year) + (m.type === 'tv' ? ', серіал' : '')}</span>` : ''}</a><button class="quick" data-want="${k}" aria-pressed="${on}" aria-label="${esc(wantLabel(on))}: ${esc(nameOf(m))}"><svg aria-hidden="true" width="12" height="16" viewBox="4.5 2.5 15 20"><path d="M6 4h12v17l-6-4.5L6 21Z"/></svg></button>${hide ? `<button class="quick no" data-no="${k}" aria-label="Не цікавить: ${esc(m.t)}"><svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24"><path d="m6 6 12 12M18 6 6 18"/></svg></button>` : ''}</div>`;
 };
 
 const watcher = new IntersectionObserver((es) => es.forEach((e) => {
@@ -183,7 +219,7 @@ function ask(html, onSubmit) {
 
 /* ---------- Сортування ---------- */
 const imdbOf = (m) => parseFloat(ratings[keyOf(m)]?.[0]) || 0, mineOf = (m) => db.items[keyOf(m)]?.score || 0, lenOf = (m) => facts[keyOf(m)]?.rt || 9999;
-const byName = (a, b) => a.t.localeCompare(b.t, 'uk');
+const byName = (a, b) => nameOf(a).localeCompare(nameOf(b), 'uk');
 const SORTS = {
   imdb: ['IMDb', (a, b) => imdbOf(b) - imdbOf(a)], mine: ['Моя оцінка', (a, b) => mineOf(b) - mineOf(a)],
   year: ['Новіші', (a, b) => (b.year || '').localeCompare(a.year || '')], old: ['Старіші', (a, b) => (a.year || '9999').localeCompare(b.year || '9999')],
@@ -205,7 +241,7 @@ async function wireSort(place, list, redraw, alive) {
   if (alive() && sortBy[place] === 'imdb') redraw();
 }
 
-const startFilm = (m, after) => undoable(m, (x) => { x.start = true; x.want = false; delete x.drop; unNo(x); }, 'Дивитеся: ' + m.t, after);
+const startFilm = (m, after) => undoable(m, (x) => { x.start = true; x.want = false; delete x.drop; unNo(x); }, 'Дивитеся: ' + nameOf(m), after);
 
 /* ---------- Мої сервіси, жанри й тривалість ---------- */
 const baseName = (n) => n.replace(/ (Standard |Basic )?with Ads$/i, '');
@@ -303,7 +339,7 @@ function viewSearch() {
   if (items((i) => i.score >= 8).length >= 3) moods.unshift(FOR_ME); else if (home.mood === FOR_ME) home.mood = 'Ромком';
   app.innerHTML = `<div class="row"><label class="search grow">${svg(I.search, 2.2)}<input id="q" type="search" placeholder="Назва або актор" aria-label="Фільм, серіал або актор" autocomplete="off" enterkeyhint="search"></label>
     <a class="icon" id="bell" href="#/news" aria-label="Новинки">${svg(I.bell)}</a><a class="icon" href="#/settings" aria-label="Налаштування">${svg(I.gear)}</a></div>
-    <div class="chips" id="moods">${moods.map((m) => `<button class="chip" data-mood="${m}">${m}</button>`).join('')}</div><section id="res" class="stack" style="gap:16px" aria-live="polite"></section>`;
+    <div class="chips" id="moods">${moods.map((m) => `<button class="chip" data-mood="${m}">${m}</button>`).join('')}</div><button class="line fold" id="osc" aria-expanded="false"><span>Номінанти на Оскар</span><small aria-hidden="true">▾</small></button><section id="res" class="stack" style="gap:16px" aria-live="polite"></section>`;
   drawBell();
   const q = $('#q'), res = $('#res');
   q.value = home.q;
@@ -311,7 +347,7 @@ function viewSearch() {
   const alive = (n) => n === run && res.isConnected;
   const showMood = async () => {
     const n = ++run, mood = home.mood;
-    $('#moods').hidden = false; $('#moods').style.display = '';
+    $('#moods').hidden = false; $('#moods').style.display = $('#osc').style.display = '';
     app.querySelectorAll('[data-mood]').forEach((b) => b.setAttribute('aria-pressed', b.dataset.mood === mood));
     write('kino_mood', mood);
     const head = `<div class="row sb"><h1>${mood === FOR_ME ? 'За вашими оцінками' : mood + ' на вечір'}</h1><button class="chip" data-only aria-pressed="${home.only}">Мої сервіси</button></div>`;
@@ -325,9 +361,10 @@ function viewSearch() {
       drawMood();
     } catch (e) { if (alive(n)) res.innerHTML = head + fail(e); }
   };
+  const showOscars = () => { const n = ++run; $('#moods').style.display = $('#osc').style.display = ''; app.querySelectorAll('[data-mood]').forEach((b) => b.setAttribute('aria-pressed', false)); drawOscars(res, () => alive(n)); };
   const showSearch = async () => {
     const n = ++run, text = home.q;
-    $('#moods').style.display = 'none';
+    $('#moods').style.display = $('#osc').style.display = 'none';
     res.innerHTML = '<p class="mu">Шукаю...</p>';
     try {
       let found = await searchAll(text), near = false;
@@ -352,9 +389,10 @@ function viewSearch() {
     if (!myServices().length) { location.hash = '#/services'; return; }
     home.only = !home.only; write('kino_only', home.only); showMood();
   };
-  const go = () => (home.q ? showSearch() : showMood());
+  const go = () => { $('#osc').setAttribute('aria-expanded', osc.open); return home.q ? showSearch() : osc.open ? showOscars() : showMood(); };
+  $('#osc').onclick = () => { osc.open = !osc.open; go(); };
   q.oninput = () => { home.q = q.value.trim(); clearTimeout(timer); timer = setTimeout(() => { if (res.isConnected) go(); }, home.q ? 400 : 0); };
-  $('#moods').onclick = (e) => { const b = e.target.closest('[data-mood]'); if (b) { home.mood = b.dataset.mood; showMood(); } };
+  $('#moods').onclick = (e) => { const b = e.target.closest('[data-mood]'); if (b) { home.mood = b.dataset.mood; osc.open = false; go(); } };
   go();
 }
 
@@ -372,11 +410,12 @@ async function viewTitle(type, id, alive) {
     if (!alive()) return;
     if (!e.net || !own) { app.innerHTML = backBtn + fail(e); return; }
     // Без мережі показуємо те, що є в щоденнику.
-    en = { offline: true, id: own.id, original_title: own.t, title: own.en || own.t, original_language: own.en ? '' : 'en', release_date: own.year, poster_path: own.poster, seasons: (own.seasons || []).map((x) => ({ season_number: x[0], episode_count: x[1] })) };
+    en = { offline: true, id: own.id, original_title: own.t, title: own.en || own.t, original_language: langOf(own) || (own.en ? '' : 'en'), release_date: own.year, poster_path: own.poster, seasons: (own.seasons || []).map((x) => ({ season_number: x[0], episode_count: x[1] })) };
     uk = { overview: 'Немає мережі: показано лише дані зі щоденника.' };
   }
   if (!alive()) return;
   const m = norm(en, type);
+  if (!en.offline) { ukName(m, { ...uk, original_language: en.original_language }); write('kino_uk', ukNames); }
   if (type === 'tv') { m.seasons = seasonsOf(en); if (en.status) m.end = isEnded(en); }
   if (db.items[keyOf(m)] && !en.offline) update(m, () => {}, false);
   const cur = () => db.items[keyOf(m)] || { lists: [], seen: {} };
@@ -389,7 +428,7 @@ async function viewTitle(type, id, alive) {
   const rec = (en.recommendations?.results || []).slice(0, 9).map((x) => norm(x, type));
   const text = uk.overview || en.overview;
   app.innerHTML = `<div class="film">${backBtn}<div class="big">${pic(m, 342)}</div>
-    <div class="stack c"><h1>${esc(m.t)}</h1>${m.en ? `<span class="mu" style="font-size:17px">(${esc(m.en)})</span>` : ''}<span class="mu">${esc(meta)}</span><b id="im"></b></div>
+    <div class="stack c">${names(m, '1')}<span class="mu">${esc(meta)}</span><b id="im"></b></div>
     <div class="two"><button class="btn" id="want"></button><button class="btn" id="tolist"></button></div>
     <section id="where" class="stack" style="gap:10px"></section>
     <div class="row sb"><h2>Моя оцінка</h2><span class="mu" id="sc"></span></div><div class="marks" id="marks">${[1, 2, 3, 4, 5, 6, 7, 8, 9, 10].map((n) => `<button data-n="${n}">${n}</button>`).join('')}</div>
@@ -494,25 +533,37 @@ function nextEp(i) {
 }
 // Переглянуто все, що вже вийшло.
 const allSeen = (i) => seenCount(i) > 0 && (!nextEp(i) || !!waits(i));
+// Назви серій: англомовні серіали англійською, решта перекладом з оригіналом у дужках.
+const dull = (x) => !x || /^(Серія|Епізод|Эпизод|Episode) \d+$/i.test(x) || /^\p{L}*\.?\s*\d+\s*\.?\s*\p{L}*$/u.test(x);
+async function episodeNames(m, season) {
+  const get = (language) => tmdb(`/tv/${m.id}/season/${season}`, { language }).then((r) => r.episodes || []).catch(() => []), l = langOf(m);
+  if (l === 'en') return get('en-US');
+  const [uk, own] = await Promise.all([get('uk-UA'), l && l !== 'uk' ? get(l) : []]);
+  const en = uk.length && uk.every((e) => !dull(e.name) && cyr(e.name)) ? [] : await get('en-US');
+  const at = (a, n) => a.find((e) => e.episode_number === n)?.name || '';
+  return (uk.length ? uk : en).map((e) => {
+    const n = e.episode_number, o = at(own, n), e1 = at(en, n), main = !dull(e.name) && cyr(e.name) ? e.name : !dull(e1) ? e1 : dull(o) ? '' : o;
+    return { ...e, name: main, own: dull(o) || o === main ? '' : o };
+  });
+}
 function episodes(m, cur, alive, changed) {
   const box = $('#eps');
   if (!m.seasons.length) return;
   let season = (nextEp({ ...cur(), seasons: m.seasons }) || m.seasons[m.seasons.length - 1])[0], run = 0;
   const draw = async () => {
     const n = ++run;
-    let info = [];
-    try { info = (await tmdb(`/tv/${m.id}/season/${season}`, { language: 'uk-UA' })).episodes || []; } catch { /* покажемо серії без назв */ }
+    const info = await episodeNames(m, season);
     if (!alive() || n !== run) return;
     const i = { ...cur(), seasons: m.seasons }, nx = nextEp(i), seen = i.seen?.[season] || [];
-    const list = info.length ? info.map((e) => [e.episode_number, e.name, e.air_date]) : Array.from({ length: m.seasons.find((s) => s[0] === season)[1] }, (_, k) => [k + 1, '', '']);
+    const list = info.length ? info.map((e) => [e.episode_number, e.name, e.air_date, e.own]) : Array.from({ length: m.seasons.find((s) => s[0] === season)[1] }, (_, k) => [k + 1, '', '']);
     const all = seen.length > 0 && list.every(([e, , air]) => seen.includes(e) || (air && air > today()));
     box.innerHTML = `<div class="row sb"><h2>Серії</h2><span class="${i.drop ? 'mu' : 'ac'}">${i.drop ? 'Кинув' : 'Переглянуто'} ${seenCount(i)} з ${plural(total(i), 'серії', 'серій', 'серій')}</span></div>
       <div class="chips">${m.seasons.map(([s]) => `<button class="chip" data-s="${s}" aria-pressed="${s === season}">Сезон ${s}</button>`).join('')}</div>
       <div class="row acts"><button class="link" id="whole">${all ? 'Зняти позначки' : 'Позначити весь сезон'}</button>${db.items[keyOf(m)] && !m.end && !i.drop ? `<button class="link" id="mute">${i.mute ? 'Стежити' : 'Не стежити'}</button>` : ''}</div>
-      <div class="list">${list.map(([e, name, air]) => {
+      <div class="list">${list.map(([e, name, air, own]) => {
         const done = seen.includes(e), soon = !done && air && air > today();
         const plain = !name || /^(Серія|Епізод|Episode) \d+$/i.test(name);
-        return `<button class="line" data-e="${e}" aria-pressed="${done}"><span>${plain ? 'Серія ' + e : e + '. ' + esc(name)}</span><small style="color:var(--${done ? 'ok' : nx && nx[0] === season && nx[1] === e ? 'ac' : 'mu'})">${done ? 'Переглянуто' : soon ? 'Вийде ' + esc(air.split('-').reverse().join('.')) : nx && nx[0] === season && nx[1] === e ? 'Наступна' : 'Не бачив'}</small></button>`;
+        return `<button class="line" data-e="${e}" aria-pressed="${done}"><span>${plain ? 'Серія ' + e : e + '. ' + esc(name) + (own ? ` <span class="mu">(${esc(own)})</span>` : '')}</span><small style="color:var(--${done ? 'ok' : nx && nx[0] === season && nx[1] === e ? 'ac' : 'mu'})">${done ? 'Переглянуто' : soon ? 'Вийде ' + esc(air.split('-').reverse().join('.')) : nx && nx[0] === season && nx[1] === e ? 'Наступна' : 'Не бачив'}</small></button>`;
       }).join('')}</div>`;
     $('#mute')?.addEventListener('click', () => {
       const off = !cur().mute; update(m, (x) => { if (off) x.mute = true; else delete x.mute; }); draw();
@@ -549,14 +600,14 @@ async function viewPerson(id, alive) {
 }
 
 /* ---------- Щоденник ---------- */
-const viewings = () => items((i) => i.date && kept(i)).flatMap((i) => [i.date, ...(i.again || [])].map((d) => ({ i, d }))).sort((a, b) => b.d.localeCompare(a.d) || a.i.t.localeCompare(b.i.t));
+const viewings = () => items((i) => i.date && kept(i)).flatMap((i) => [i.date, ...(i.again || [])].map((d) => ({ i, d }))).sort((a, b) => b.d.localeCompare(a.d) || byName(a.i, b.i));
 const monthName = (d) => { const s = new Date(d + '-15T12:00').toLocaleDateString('uk-UA', { month: 'long' }); return s[0].toUpperCase() + s.slice(1); };
 const average = (a) => { const x = a.filter((i) => i.score); return x.length ? num(x.reduce((s, i) => s + i.score, 0) / x.length) : '0'; };
 const dayRow = (i, d) => `<a class="day" href="${href(i)}">${d ? `<span class="num">${+d.slice(8)}</span>` : ''}${pic(i, 154)}<span class="stack grow" style="gap:1px">${names(i)}<span class="mu">${esc(i.year)}${i.type === 'tv' ? ', серіал' : ''}${i.drop ? ', кинув' : ''}</span></span>${i.score ? `<span class="score">${i.score}</span>` : ''}</a>`;
 function viewDiary() {
   const kinds = ['mine', 'imdb', 'year', 'old', 'name'], flat = kinds.includes(sortBy.diary), here = () => /^#\/diary/.test(location.hash) && !!$('.stats');
   drawNav('diary');
-  const all = viewings(), now = today(), y = now.slice(0, 4), year = all.filter((v) => v.d.startsWith(y)), quit = items((i) => i.drop && i.type === 'movie'), old = items((i) => !i.date && kept(i) && watched(i)).sort((a, b) => (b.score || 0) - (a.score || 0) || a.t.localeCompare(b.t));
+  const all = viewings(), now = today(), y = now.slice(0, 4), year = all.filter((v) => v.d.startsWith(y)), quit = items((i) => i.drop && i.type === 'movie'), old = items((i) => !i.date && kept(i) && watched(i)).sort((a, b) => (b.score || 0) - (a.score || 0) || byName(a, b));
   // Багато записів з однією датою - це дата перенесення, а не перегляду.
   const by = {}; all.forEach((v) => { by[v.d] = (by[v.d] || 0) + 1; });
   const bulk = Object.entries(by).sort((a, b) => b[1] - a[1])[0], ask1 = bulk && bulk[1] >= 10 && read('kino_keepdate', '') !== bulk[0];
@@ -693,8 +744,8 @@ function viewWatch(alive) {
   // Продовжити: серіали з наступною серією або фільми, які ви почали.
   const shelf = (i) => {
     const n = i.type === 'tv' && nextEp(i), f = facts[keyOf(i)], img = f?.b ? ['w500', f.b] : i.poster ? ['w342', i.poster] : null, t = total(i);
-    return `<div class="cont"><a href="${href(i)}"><span class="shot">${img ? `<img src="https://image.tmdb.org/t/p/${img[0]}${esc(img[1])}" alt="" loading="lazy">` : ''}</span><b>${esc(i.t)}</b><span class="mu">${[n ? `Сезон ${n[0]}, серія ${n[1]}` : '', long(i)].filter(Boolean).join(', ')}</span>${n ? `<span class="bar"><i style="width:${Math.round(seenCount(i) / t * 100)}%"></i></span>` : ''}</a>
-      ${n ? '' : `<button class="tick" data-tick="${keyOf(i)}" aria-label="Додивився: ${esc(i.t)}"><svg aria-hidden="true" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="m5 12.5 4.5 4.5L19 7.5"/></svg></button>`}</div>`;
+    return `<div class="cont"><a href="${href(i)}"><span class="shot">${img ? `<img src="https://image.tmdb.org/t/p/${img[0]}${esc(img[1])}" alt="" loading="lazy">` : ''}</span>${names(i, '', true)}<span class="mu">${[n ? `Сезон ${n[0]}, серія ${n[1]}` : '', long(i)].filter(Boolean).join(', ')}</span>${n ? `<span class="bar"><i style="width:${Math.round(seenCount(i) / t * 100)}%"></i></span>` : ''}</a>
+      ${n ? '' : `<button class="tick" data-tick="${keyOf(i)}" aria-label="Додивився: ${esc(nameOf(i))}"><svg aria-hidden="true" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="m5 12.5 4.5 4.5L19 7.5"/></svg></button>`}</div>`;
   };
   const drawTop = (g) => {
     app.querySelectorAll('[data-kind]').forEach((b) => {
@@ -732,7 +783,7 @@ function viewWatch(alive) {
       if (list.length >= 3) break;
     }
     if (!best?.list.length) { box.innerHTML = ''; return; }
-    box.innerHTML = `<div><h2>Може сподобатися</h2><span class="mu">бо ви поставили ${best.from.score} ${dative[k]} ${esc(best.from.t)}</span></div><div class="grid">${best.list.slice(0, 6).map((x) => card(x.m, true, true)).join('')}</div>${love.length > 1 ? '<button class="btn" data-more>Інші поради</button>' : ''}`;
+    box.innerHTML = `<div><h2>Може сподобатися</h2><span class="mu">бо ви поставили ${best.from.score} ${dative[k]} ${esc(nameOf(best.from))}</span></div><div class="grid">${best.list.slice(0, 6).map((x) => card(x.m, true, true)).join('')}</div>${love.length > 1 ? '<button class="btn" data-more>Інші поради</button>' : ''}`;
     box.dataset.step = best.s + 1; badges(box);
   };
   const drawRest = (g) => {
@@ -1034,7 +1085,7 @@ document.addEventListener('click', (e) => {
   const b = e.target.closest('[data-no]'), m = b && shown.get(b.dataset.no);
   if (!m) return;
   const { type, id, t, en, year, poster } = m, box = b.closest('.card'), grid = box.parentElement, next = box.nextElementSibling;
-  undoable({ type, id, t, en, year, poster }, toNo, 'Не цікавить: ' + t, () => { if (grid.isConnected) grid.insertBefore(box, next?.parentElement === grid ? next : null); });
+  undoable({ type, id, t, en, year, poster }, toNo, 'Не цікавить: ' + nameOf(m), () => { if (grid.isConnected) grid.insertBefore(box, next?.parentElement === grid ? next : null); });
   box.remove();
 });
 document.addEventListener('click', (e) => { if (e.target.closest('[data-back]')) { if (depth) history.back(); else location.replace('#/'); } });
@@ -1043,5 +1094,6 @@ addEventListener('storage', (e) => { if (e.key === 'kino_data') { db = read('kin
 if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js');
 route();
 sync();
+Object.values(db.items).forEach(wantName);
 // Дати нових серій змінюють розділи на головному екрані.
 refreshNews().then((ok) => { if (ok && !dlg.open && /^(#\/)?$/.test(location.hash)) { const y = scrollY; route(); scrollTo(0, y); } });
