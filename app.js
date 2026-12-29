@@ -1,7 +1,7 @@
 'use strict';
 /* Кінощоденник. Оцінки, списки та ключі зберігаються лише у цьому браузері (localStorage). */
 
-const VERSION = '25';
+const VERSION = '26';
 const $ = (s, el = document) => el.querySelector(s);
 const app = $('#app'), dlg = $('#dlg');
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -194,16 +194,17 @@ const I = {
   diary: '<rect x="4" y="5" width="16" height="16" rx="3"/><path d="M4 10h16M8 3v4M16 3v4"/><path d="m9 15.5 2 2 4-4"/>',
   series: '<rect x="3" y="7" width="18" height="13" rx="3"/><path d="m8 3 4 4 4-4"/>',
   lists: '<path d="M6 4h12v17l-6-4.5L6 21Z"/>',
+  awards: '<path d="M8 4h8v6a4 4 0 0 1-8 0Z"/><path d="M8 6H4.5c0 3 1.2 4.6 3.7 5M16 6h3.5c0 3-1.2 4.6-3.7 5M12 14v4M8.5 20.5h7M10 18h4"/>',
   gear: '<path d="M4 7h9M17 7h3M4 17h3M11 17h9"/><circle cx="15" cy="7" r="2"/><circle cx="9" cy="17" r="2"/>',
   bell: '<path d="M6 16V11a6 6 0 0 1 12 0v5l1.5 2h-15Z"/><path d="M10 21h4"/>',
   back: '<path d="m15 5-7 7 7 7"/>'
 };
-const TABS = [['watch', '#/', 'Що дивитися'], ['search', '#/search', 'Пошук'], ['diary', '#/diary', 'Щоденник'], ['lists', '#/lists', 'Списки']];
+const TABS = [['watch', '#/', 'Що дивитися'], ['search', '#/search', 'Пошук'], ['diary', '#/diary', 'Щоденник'], ['lists', '#/lists', 'Списки'], ['awards', '#/awards', 'Нагороди']];
 const drawNav = (on) => { $('#nav').innerHTML = TABS.map(([k, h, l]) => `<a href="${h}" aria-label="${l}" title="${l}"${k === on ? ' aria-current="page"' : ''}>${svg(I[k], k === on ? 2.4 : 1.8)}</a>`).join(''); };
 let toastTimer;
-function toast(t, undo) {
+function toast(t, undo, label = 'Скасувати') {
   const box = $('#toast'); clearTimeout(toastTimer); box.textContent = t;
-  if (undo) { const b = document.createElement('button'); b.textContent = 'Скасувати'; b.onclick = () => { box.textContent = ''; undo(); }; box.append(b); }
+  if (undo) { const b = document.createElement('button'); b.textContent = label; b.onclick = () => { box.textContent = ''; undo(); }; box.append(b); }
   toastTimer = setTimeout(() => { box.textContent = ''; }, undo ? 7000 : 4000);
 }
 const backBtn = `<button class="icon" data-back aria-label="Назад" style="position:relative;z-index:1">${svg(I.back, 2.4)}</button>`;
@@ -303,14 +304,20 @@ const MOODS = [
   ['Душевне', { with_genres: '18,10751', without_genres: '27,53' }],
   ['До 100 хв', { 'with_runtime.gte': 60, 'with_runtime.lte': 100, without_genres: '27' }]
 ];
+// У серіалів TMDB інші жанри: трилерів і мелодрам немає, тому беремо найближче.
+const MOODS_TV = {
+  'Легке': { with_genres: '35', without_genres: '18,80,9648,10759,10765' }, 'Ромком': { with_genres: '35', with_keywords: '9840' }, 'Комедія': { with_genres: '35' },
+  'Трилер': { with_genres: '80,18', without_genres: '35' }, 'Детектив': { with_genres: '9648', without_genres: '35' }, 'Душевне': { with_genres: '18,10751' }, 'До 100 хв': { with_genres: '35|18', 'with_runtime.gte': 15, 'with_runtime.lte': 35 }
+};
+const moodName = (x) => (x === 'До 100 хв' && home.kind === 'tv' ? 'До 35 хв' : x);
 const FOR_ME = 'Для мене';
-const home = { mood: read('kino_mood', 'Ромком'), only: read('kino_only', false), page: {}, q: '' };
+const home = { mood: read('kino_mood', 'Ромком'), only: read('kino_only', false), kind: read('kino_moodkind', 'movie'), page: {}, q: '' };
 const hidden = (m) => { const i = db.items[keyOf(m)]; return i && (watched(i) || i.drop || i.start || i.lists?.includes('lno')); };
 
 async function moodFilms(mood) {
-  const page = home.page[mood] || 1;
+  const kind = home.kind, spot = kind + mood, page = home.page[spot] || 1;
   if (mood === FOR_ME) {
-    const top = items((i) => i.score >= 8).sort((a, b) => (b.date || '').localeCompare(a.date || ''));
+    const top = items((i) => i.score >= 8 && i.type === kind).sort((a, b) => (b.date || '').localeCompare(a.date || ''));
     const pick = Array.from({ length: Math.min(4, top.length) }, (_, n) => top[((page - 1) * 4 + n) % top.length]);
     const res = await Promise.all(pick.map((i) => tmdb(`/${i.type}/${i.id}/recommendations`, { language: 'en-US' }).catch(() => ({ results: [] }))));
     const out = [], seen = new Set();
@@ -323,11 +330,12 @@ async function moodFilms(mood) {
     await loadFacts(list.slice(0, 40));
     return list.filter(onMine).slice(0, 20);
   }
-  const p = { ...MOODS.find((x) => x[0] === mood)[1] };
+  const p = { ...(kind === 'tv' ? MOODS_TV[mood] : MOODS.find((x) => x[0] === mood)[1]) };
+  if (kind === 'tv') p.without_genres = [p.without_genres, '10762,10763,10764,10766,10767'].filter(Boolean).join(','); // без новин, шоу й дитячого
   if (home.only) Object.assign(p, { watch_region: region, with_watch_providers: myServices().join('|'), with_watch_monetization_types: 'flatrate|free|ads' });
-  const r = await tmdb('/discover/movie', { language: 'en-US', include_adult: false, sort_by: 'popularity.desc', 'vote_count.gte': 500, 'vote_average.gte': 6.5, page, ...p });
-  if (page > r.total_pages && r.total_pages) { home.page[mood] = 1; return moodFilms(mood); }
-  return r.results.map((x) => norm(x, 'movie')).filter((m) => !hidden(m));
+  const r = await tmdb('/discover/' + kind, { language: 'en-US', include_adult: false, sort_by: 'popularity.desc', 'vote_count.gte': kind === 'tv' ? 150 : 500, 'vote_average.gte': kind === 'tv' ? 7 : 6.5, page, ...p });
+  if (page > r.total_pages && r.total_pages) { home.page[spot] = 1; return moodFilms(mood); }
+  return r.results.map((x) => norm(x, kind)).filter((m) => !hidden(m));
 }
 
 function viewSearch() {
@@ -339,7 +347,7 @@ function viewSearch() {
   if (items((i) => i.score >= 8).length >= 3) moods.unshift(FOR_ME); else if (home.mood === FOR_ME) home.mood = 'Ромком';
   app.innerHTML = `<div class="row"><label class="search grow">${svg(I.search, 2.2)}<input id="q" type="search" placeholder="Назва або актор" aria-label="Фільм, серіал або актор" autocomplete="off" enterkeyhint="search"></label>
     <a class="icon" id="bell" href="#/news" aria-label="Новинки">${svg(I.bell)}</a><a class="icon" href="#/settings" aria-label="Налаштування">${svg(I.gear)}</a></div>
-    <div class="chips" id="moods">${moods.map((m) => `<button class="chip" data-mood="${m}">${m}</button>`).join('')}</div><button class="line fold" id="osc" aria-expanded="false"><span>Номінанти на Оскар</span><small aria-hidden="true">▾</small></button><section id="res" class="stack" style="gap:16px" aria-live="polite"></section>`;
+    <div class="slide" id="moods">${moods.map((m) => `<button class="chip" data-mood="${m}">${moodName(m)}</button>`).join('')}</div><section id="res" class="stack" style="gap:16px" aria-live="polite"></section>`;
   drawBell();
   const q = $('#q'), res = $('#res');
   q.value = home.q;
@@ -347,24 +355,25 @@ function viewSearch() {
   const alive = (n) => n === run && res.isConnected;
   const showMood = async () => {
     const n = ++run, mood = home.mood;
-    $('#moods').hidden = false; $('#moods').style.display = $('#osc').style.display = '';
+    $('#moods').hidden = false; $('#moods').style.display = '';
     app.querySelectorAll('[data-mood]').forEach((b) => b.setAttribute('aria-pressed', b.dataset.mood === mood));
     write('kino_mood', mood);
-    const head = `<div class="row sb"><h1>${mood === FOR_ME ? 'За вашими оцінками' : mood + ' на вечір'}</h1><button class="chip" data-only aria-pressed="${home.only}">Мої сервіси</button></div>`;
-    res.innerHTML = head + '<p class="mu">Шукаю фільми...</p>';
+    const on = $('#moods [aria-pressed=true]'), row = $('#moods'); if (on) { const l = on.offsetLeft - row.offsetLeft; if (l < row.scrollLeft || l + on.offsetWidth > row.scrollLeft + row.clientWidth) row.scrollLeft = l - 20; }
+    app.querySelectorAll('[data-mood]').forEach((b) => { b.textContent = moodName(b.dataset.mood); });
+    const chips = `<button class="chip low" data-mk="movie" aria-pressed="${home.kind === 'movie'}">Фільми</button><button class="chip low" data-mk="tv" aria-pressed="${home.kind === 'tv'}">Серіали</button><button class="chip low" data-only aria-pressed="${home.only}">Мої сервіси</button>`, head = `<div class="row tools">${chips}</div>`, spot = home.kind + mood;
+    res.innerHTML = head + `<p class="mu">Шукаю ${home.kind === 'tv' ? 'серіали' : 'фільми'}...</p>`;
     try {
       const f = await moodFilms(mood);
       if (!alive(n)) return;
-      const drawMood = () => { res.innerHTML = head + (f.length ? `<div class="row sb"><span class="mu">${plural(f.length, 'фільм', 'фільми', 'фільмів')}</span>${sorter('mood', 'Добірка', ['imdb', 'year', 'old', 'name'])}</div><div class="grid">${inOrder('mood', f).filter((m) => !isNo(db.items[keyOf(m)])).map((m) => card(m, true, true)).join('')}</div>` : `<p class="note">${home.only ? 'На ваших сервісах тут нічого нового.' : 'Усе з цієї добірки ви вже бачили.'}</p>`) + '<button class="btn" id="more">Показати інші</button>';
-      $('#more').onclick = () => { home.page[mood] = (home.page[mood] || 1) + 1; scrollTo(0, 0); showMood(); };
+      const drawMood = () => { res.innerHTML = (f.length ? `<div class="row tools">${chips}${sorter('mood', 'Добірка', ['imdb', 'year', 'old', 'name'])}</div><div class="grid">${inOrder('mood', f).filter((m) => !isNo(db.items[keyOf(m)])).map((m) => card(m, true, true)).join('')}</div>` : head + `<p class="note">${home.only ? 'На ваших сервісах тут нічого нового.' : mood === FOR_ME && !items((i) => i.type === home.kind && i.score >= 8).length ? 'Поставте оцінку 8 або вище хоча б одному ' + (home.kind === 'tv' ? 'серіалу.' : 'фільму.') : 'Тут нічого нового. Спробуйте інший настрій.'}</p>`) + '<button class="btn" id="more">Показати інші</button>';
+      $('#more').onclick = () => { home.page[spot] = (home.page[spot] || 1) + 1; scrollTo(0, 0); showMood(); };
       badges(res); wireSort('mood', f, drawMood, () => alive(n)); };
       drawMood();
     } catch (e) { if (alive(n)) res.innerHTML = head + fail(e); }
   };
-  const showOscars = () => { const n = ++run; $('#moods').style.display = $('#osc').style.display = ''; app.querySelectorAll('[data-mood]').forEach((b) => b.setAttribute('aria-pressed', false)); drawOscars(res, () => alive(n)); };
   const showSearch = async () => {
     const n = ++run, text = home.q;
-    $('#moods').style.display = $('#osc').style.display = 'none';
+    $('#moods').style.display = 'none';
     res.innerHTML = '<p class="mu">Шукаю...</p>';
     try {
       let found = await searchAll(text), near = false;
@@ -385,14 +394,14 @@ function viewSearch() {
     } catch (e) { if (alive(n)) res.innerHTML = fail(e); }
   };
   res.onclick = (e) => {
+    const mk = e.target.closest('[data-mk]'); if (mk) { home.kind = mk.dataset.mk; write('kino_moodkind', home.kind); showMood(); return; }
     if (!e.target.closest('[data-only]')) return;
     if (!myServices().length) { location.hash = '#/services'; return; }
     home.only = !home.only; write('kino_only', home.only); showMood();
   };
-  const go = () => { $('#osc').setAttribute('aria-expanded', osc.open); return home.q ? showSearch() : osc.open ? showOscars() : showMood(); };
-  $('#osc').onclick = () => { osc.open = !osc.open; go(); };
+  const go = () => (home.q ? showSearch() : showMood());
   q.oninput = () => { home.q = q.value.trim(); clearTimeout(timer); timer = setTimeout(() => { if (res.isConnected) go(); }, home.q ? 400 : 0); };
-  $('#moods').onclick = (e) => { const b = e.target.closest('[data-mood]'); if (b) { home.mood = b.dataset.mood; osc.open = false; go(); } };
+  $('#moods').onclick = (e) => { const b = e.target.closest('[data-mood]'); if (b) { home.mood = b.dataset.mood; showMood(); } };
   go();
 }
 
@@ -431,7 +440,7 @@ async function viewTitle(type, id, alive) {
     <div class="stack c">${names(m, '1')}<span class="mu">${esc(meta)}</span><b id="im"></b></div>
     <div class="two"><button class="btn" id="want"></button><button class="btn" id="tolist"></button></div>
     <section id="where" class="stack" style="gap:10px"></section>
-    <div class="row sb"><h2>Моя оцінка</h2><span class="mu" id="sc"></span></div><div class="marks" id="marks">${[1, 2, 3, 4, 5, 6, 7, 8, 9, 10].map((n) => `<button data-n="${n}">${n}</button>`).join('')}</div>
+    <div class="row sb"><h2>Моя оцінка</h2><span class="row"><button class="link" id="unrate">Прибрати</button><span class="mu" id="sc"></span></span></div><div class="marks" id="marks">${[1, 2, 3, 4, 5, 6, 7, 8, 9, 10].map((n) => `<button data-n="${n}">${n}</button>`).join('')}</div>
     <div id="when" class="stack" style="gap:0"></div>${type === 'tv' ? '<section id="eps" class="stack" style="gap:12px"></section>' : ''}
     ${text ? `<p class="soft">${esc(text)}</p>` : ''}
     ${crew.length ? `<p class="mu">${type === 'tv' ? 'Автори' : 'Режисура'}: ${crew.slice(0, 3).map(person).join(', ')}</p>` : ''}${cast.length ? `<p class="mu">У ролях: ${cast.map(person).join(', ')}</p>` : ''}
@@ -450,6 +459,7 @@ async function viewTitle(type, id, alive) {
     $('#want').textContent = i.want ? 'У планах' : watched(i) || allSeen(i) ? 'Передивитися' : 'Хочу подивитися';
     $('#want').classList.toggle('p', !i.want && !watched(i) && !seenCount(i)); $('#want').setAttribute('aria-pressed', !!i.want);
     $('#tolist').textContent = i.lists?.length ? 'У списках: ' + i.lists.length : 'У список';
+    $('#unrate').style.display = i.score ? '' : 'none';
     $('#sc').textContent = i.score ? i.score + ' з 10' : 'ще немає';
     app.querySelectorAll('[data-n]').forEach((b) => b.setAttribute('aria-pressed', +b.dataset.n === i.score));
     const times = i.again?.length ? ` <span class="mu">(${i.again.length + 1})</span>` : '', b = (id, t) => `<button class="link" id="${id}">${t}</button>`;
@@ -471,10 +481,11 @@ async function viewTitle(type, id, alive) {
     $('#d')?.addEventListener('change', (e) => { if (e.target.value) update(m, (x) => { x.date = e.target.value; }); });
   };
   $('#want').onclick = () => { update(m, (x) => { x.want = !x.want; }); draw(); };
+  $('#unrate').onclick = () => { undoable(m, (x) => { unAuto(x); x.score = 0; }, 'Оцінку прибрано', again); again(); };
   $('#marks').onclick = (e) => {
     const n = +e.target.dataset.n; if (!n) return;
-    if (cur().score === n) undoable(m, (x) => { unAuto(x); x.score = 0; }, 'Оцінку прибрано', again);
-    else {
+    if (cur().score === n) return;
+    {
       // Оцінка означає "переглянуто". Якщо в серіалі не позначено жодної серії, позначаємо всі, що вже вийшли.
       const all = type === 'tv' && !cur().drop && !watched(cur()) && !seenCount(cur());
       const rate = (x) => { x.score = n; x.want = false; unNo(x); x.date = x.date || (x.old || !kept(x) ? '' : today()); if (all) wholeShow(x); };
@@ -490,7 +501,7 @@ async function viewTitle(type, id, alive) {
   });
   draw();
   imdb(type, id, en.external_ids?.imdb_id).then((v) => { if (alive() && v && $('#im')) $('#im').textContent = 'IMDb ' + num(v); });
-  drawWhere(en['watch/providers']?.results || {}, en.release_dates?.results);
+  drawWhere(en['watch/providers']?.results || {}, en.release_dates?.results, en.offline);
   if (type === 'tv') redrawEps = episodes(m, cur, alive, draw) || redrawEps;
 }
 
@@ -505,7 +516,7 @@ function services(...groups) {
     return seen.add(p.provider_name);
   });
 }
-function drawWhere(res, rel) {
+function drawWhere(res, rel, off) {
   const box = $('#where'); if (!box) return;
   const c = res[region] || {}, codes = [...new Set([region, 'ES', 'UA', ...Object.keys(res)])].filter((x) => /^[A-Z]{2}$/.test(x));
   const free = services(c.flatrate || [], c.free || [], c.ads || []), paid = services(c.rent || [], c.buy || []);
@@ -514,8 +525,8 @@ function drawWhere(res, rel) {
   const logo = (p) => (/^\/[\w.-]+$/.test(p.logo_path || '') ? `<img src="https://image.tmdb.org/t/p/w92${p.logo_path}" alt="${esc(p.provider_name)}" title="${esc(p.provider_name)}" loading="lazy">` : `<b>${esc(p.provider_name)}</b>`);
   const icons = free.map(logo).join('') + (paid.length ? `<i title="Оренда або купівля" aria-label="Оренда або купівля">€</i>${paid.map(logo).join('')}` : '');
   box.innerHTML = `<div class="row"><h2 class="grow">Де подивитися</h2><small class="mu">JustWatch</small><label class="reg">${esc(region)} ▾<select id="reg" aria-label="Країна">${codes.map((x) => [x, country(x)]).sort((a, b) => a[1].localeCompare(b[1], 'uk')).map(([x, n]) => `<option value="${x}"${x === region ? ' selected' : ''}>${esc(n)}</option>`).join('')}</select></label></div>
-    ${!icons ? `<span class="mu">${digital > today() ? 'Цифровий реліз: ' + day(digital) : 'Онлайн не знайдено'}</span>` : link ? `<a class="srv" href="${esc(link)}" target="_blank" rel="noopener">${icons}</a>` : `<div class="srv">${icons}</div>`}`;
-  $('#reg').onchange = (e) => { region = e.target.value; write('kino_region', region); drawWhere(res, rel); if (drive.mail) syncMail().catch(() => {}); };
+    ${!icons ? `<span class="mu">${off ? 'Немає інтернету: сервіси не завантажено' : digital > today() ? 'Цифровий реліз: ' + day(digital) : 'Онлайн не знайдено'}</span>` : link ? `<a class="srv" href="${esc(link)}" target="_blank" rel="noopener">${icons}</a>` : `<div class="srv">${icons}</div>`}`;
+  $('#reg').onchange = (e) => { region = e.target.value; write('kino_region', region); drawWhere(res, rel, off); if (drive.mail) syncMail().catch(() => {}); };
 }
 
 // Серіал закінчено чи закрито: продовження не буде.
@@ -571,7 +582,14 @@ function episodes(m, cur, alive, changed) {
     });
     box.querySelectorAll('[data-s]').forEach((b) => { b.onclick = () => { season = +b.dataset.s; draw(); }; });
     const set = (f) => { update(m, (x) => { x.seen = { ...x.seen, [season]: f(x.seen?.[season] || []).sort((a, b) => a - b) }; if (seenCount(x) > seenCount(cur())) { x.want = false; delete x.drop; unNo(x); } }); changed(); draw(); };
-    box.querySelectorAll('[data-e]').forEach((b) => { b.onclick = () => { const e = +b.dataset.e; set((a) => (a.includes(e) ? a.filter((y) => y !== e) : [...a, e])); }; });
+    box.querySelectorAll('[data-e]').forEach((b) => { b.onclick = () => { 
+      const e = +b.dataset.e, on = !(cur().seen?.[season] || []).includes(e);
+      set((a) => (on ? [...a, e] : a.filter((y) => y !== e)));
+      // Відмітили серію посередині: пропонуємо позначити й ті, що були раніше.
+      const past = (x) => Object.fromEntries(m.seasons.filter(([s]) => s <= season).map(([s, n]) => [s, Array.from({ length: s < season ? n : e }, (_, k) => k + 1).filter((k) => !(x.seen?.[s] || []).includes(k))]));
+      const n = on ? Object.values(past(cur())).flat().length : 0;
+      if (n) toast(`Позначити й попередні серії: ${n}?`, () => { undoable(m, (x) => { const add = past(x); x.seen = { ...x.seen }; for (const s in add) x.seen[s] = [...(x.seen[s] || []), ...add[s]].sort((a, b) => a - b); }, 'Попередні серії позначено', () => { changed(); draw(); }); changed(); draw(); }, 'Позначити');
+    }; });
     $('#whole').onclick = () => {
       if (!all) return set(() => list.filter(([, , air]) => !air || air <= today()).map(([e]) => e));
       undoable(m, (x) => { x.seen = { ...x.seen, [season]: [] }; }, 'Позначки сезону знято', draw); draw();
@@ -734,7 +752,7 @@ function groups() {
 function viewWatch(alive) {
   drawNav('watch');
   if (!keys.tmdb) return viewSettings(true);
-  let all = false, seedNo = 0, run = 0, ready = false;
+  let seedNo = 0, run = 0, ready = false;
   if (!myServices().length) ws.only = false;
   const keep = () => write('kino_watch', { kind: ws.kind, tag: ws.tag, only: ws.only });
   app.innerHTML = `<div class="row"><div class="seg grow" role="group" aria-label="Що показувати"><button data-kind="tv"></button><button data-kind="movie"></button></div><a class="icon" id="bell" href="#/news" aria-label="Новинки">${svg(I.bell)}</a></div>
@@ -764,7 +782,7 @@ function viewWatch(alive) {
     const left = $('#new .slide')?.scrollLeft || 0;
     $('#new').innerHTML = `<div class="row sb"><h2>${k === 'tv' ? 'Почати нове' : 'Не дивився'}</h2><span class="row"><span class="mu">${list.length}${list.length < g.fresh[k].length ? ' з ' + g.fresh[k].length : ''}</span>${sorter('new', 'Додані', ['imdb', 'short', 'year', 'old', 'name'])}</span></div>
       <div class="slide">${chip('data-tag=""', !ws.tag, 'Усі')}${chip('data-only', ws.only, 'Мої сервіси')}${tags.map(([t, n]) => chip(`data-tag="${t}"`, t === ws.tag, t, n)).join('')}${ready ? '' : '<span class="mu" style="line-height:44px">Завантажую жанри...</span>'}</div>
-      ${list.length ? `<div class="grid">${(all ? list : list.slice(0, 6)).map((m) => card(m, true, false, [long(m), m.year].filter(Boolean).join(', '))).join('')}</div>${!all && list.length > 6 ? `<button class="btn" data-all>Показати всі ${list.length}</button>` : ''}` : ready ? '<p class="note">За цими фільтрами нічого немає.</p>' : ''}`;
+      ${list.length ? `<div class="grid">${(ws.all ? list : list.slice(0, 6)).map((m) => card(m, true, false, [long(m), m.year].filter(Boolean).join(', '))).join('')}</div>${!ws.all && list.length > 6 ? `<button class="btn" data-all>Показати всі ${list.length}</button>` : ''}` : ready ? '<p class="note">За цими фільтрами нічого немає.</p>' : ''}`;
     $('#new .slide').scrollLeft = left; badges($('#new')); wireSort('new', list, () => drawNew(groups()), () => alive() && !!$('#new') && ws.kind === k);
   };
   // Поради: схоже на те, чому ви поставили найвищі оцінки.
@@ -796,10 +814,10 @@ function viewWatch(alive) {
   app.onclick = (e) => {
     if (!$('#cont')) { app.onclick = null; return; }
     const hit = (q) => e.target.closest(q); let b;
-    if ((b = hit('[data-kind]'))) { if (ws.kind !== b.dataset.kind) { ws.kind = b.dataset.kind; ws.tag = ''; all = false; ready = false; keep(); draw(); load(); } }
-    else if ((b = hit('[data-tag]'))) { ws.tag = b.dataset.tag; all = false; keep(); draw(); }
-    else if (hit('[data-only]')) { if (!myServices().length) { location.hash = '#/services'; return; } ws.only = !ws.only; all = false; keep(); draw(); }
-    else if (hit('[data-all]')) { all = true; drawNew(groups()); }
+    if ((b = hit('[data-kind]'))) { if (ws.kind !== b.dataset.kind) { ws.kind = b.dataset.kind; ws.tag = ''; ws.all = false; ready = false; keep(); draw(); load(); } }
+    else if ((b = hit('[data-tag]'))) { ws.tag = b.dataset.tag; ws.all = false; keep(); draw(); }
+    else if (hit('[data-only]')) { if (!myServices().length) { location.hash = '#/services'; return; } ws.only = !ws.only; ws.all = false; keep(); draw(); }
+    else if (hit('[data-all]')) { ws.all = true; drawNew(groups()); }
     else if (hit('[data-more]')) { seedNo += +$('#rec').dataset.step || 1; drawRec(); }
     else if ((b = hit('[data-tick]'))) {
       const i = db.items[b.dataset.tick];
@@ -1060,6 +1078,7 @@ function route() {
   else if (a === 'series') { ws.kind = 'tv'; viewWatch(alive); }
   else if (a === 'search') viewSearch();
   else if (a === 'lists') viewLists();
+  else if (a === 'awards') viewAwards(alive);
   else if (a === 'list' && b) viewList(b, alive);
   else if (a === 'services') viewServices(alive);
   else if (a === 'year' && /^\d{4}$/.test(b || '')) viewYear(b, alive);

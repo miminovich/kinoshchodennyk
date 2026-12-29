@@ -19,3 +19,7 @@ Settings, Pages, Source: "Deploy from a branch", гілка `main`, папка `
 ## Джерела
 
 Дані та постери: TMDB. This product uses the TMDB API but is not endorsed or certified by TMDB. Оцінки IMDb: OMDb. Де подивитися: JustWatch. Шрифт Rubik: ліцензія SIL OFL, `fonts/OFL.txt`.
+
+## Дані про нагороди
+
+Оскар: github.com/DLu/oscar_data (BSD 2-Clause, `oscars_license.txt`). Канни, Венеція, Берлін: списки призів з Вікіпедії (CC BY-SA 4.0).
