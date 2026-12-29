@@ -1,7 +1,7 @@
 'use strict';
 /* Кінощоденник. Оцінки, списки та ключі зберігаються лише у цьому браузері (localStorage). */
 
-const VERSION = '26';
+const VERSION = '27';
 const $ = (s, el = document) => el.querySelector(s);
 const app = $('#app'), dlg = $('#dlg');
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -406,13 +406,19 @@ function viewSearch() {
 }
 
 /* ---------- Картка фільму або серіалу ---------- */
+const VIDEO_LANGS = 'en,uk,fr,es,it,de,pt,pl,cs,ro,hu,el,tr,sv,da,no,fi,is,nl,ru,ka,fa,ar,he,hi,ja,ko,zh,cn,th,sr,hr,null';
+// Трейлер: спершу мовою оригіналу, потім англійською; повний раніше за тизер, офіційний раніше за інші.
+function trailerOf(d) {
+  const lang = (v) => (v.iso_639_1 === d.original_language ? 2 : v.iso_639_1 === 'en' ? 1 : 0), rank = (v) => (v.type === 'Trailer' ? 10 : 0) + lang(v) * 2 + (v.official ? 1 : 0);
+  return (d.videos?.results || []).filter((v) => v.site === 'YouTube' && /^[\w-]{6,20}$/.test(v.key || '') && /^(Trailer|Teaser)$/.test(v.type) && lang(v)).sort((a, b) => rank(b) - rank(a))[0]?.key || '';
+}
 async function viewTitle(type, id, alive) {
   drawNav(db.items[type + ':' + id] ? 'watch' : 'search');
   app.innerHTML = backBtn + '<p class="mu">Завантажую...</p>';
   let en, uk;
   try {
     [en, uk] = await Promise.all([
-      tmdb(`/${type}/${id}`, { language: 'en-US', append_to_response: 'credits,external_ids,recommendations,watch/providers' + (type === 'movie' ? ',release_dates' : '') }),
+      tmdb(`/${type}/${id}`, { language: 'en-US', append_to_response: 'credits,external_ids,recommendations,videos,watch/providers' + (type === 'movie' ? ',release_dates' : ''), include_video_language: VIDEO_LANGS }),
       tmdb(`/${type}/${id}`, { language: 'uk-UA' })]);
   } catch (e) {
     const own = db.items[type + ':' + id];
@@ -436,7 +442,7 @@ async function viewTitle(type, id, alive) {
   const person = (p) => `<a href="#/person/${Number(p.id)}">${esc(p.name)}</a>`;
   const rec = (en.recommendations?.results || []).slice(0, 9).map((x) => norm(x, type));
   const text = uk.overview || en.overview;
-  app.innerHTML = `<div class="film">${backBtn}<div class="big">${pic(m, 342)}</div>
+  app.innerHTML = `<div class="film">${backBtn}<div class="big">${pic(m, 342)}${trailerOf(en) ? `<a class="play" href="https://www.youtube.com/watch?v=${trailerOf(en)}" target="_blank" rel="noopener" aria-label="Дивитися трейлер на YouTube"><span><svg aria-hidden="true" width="10" height="12" viewBox="0 0 10 12" fill="currentColor"><path d="M0 0v12l10-6Z"/></svg>Трейлер</span></a>` : ''}</div>
     <div class="stack c">${names(m, '1')}<span class="mu">${esc(meta)}</span><b id="im"></b></div>
     <div class="two"><button class="btn" id="want"></button><button class="btn" id="tolist"></button></div>
     <section id="where" class="stack" style="gap:10px"></section>
