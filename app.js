@@ -1,7 +1,7 @@
 'use strict';
 /* Кінощоденник. Оцінки, списки та ключі зберігаються лише у цьому браузері (localStorage). */
 
-const VERSION = '30';
+const VERSION = '31';
 const $ = (s, el = document) => el.querySelector(s);
 const app = $('#app'), dlg = $('#dlg');
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -431,6 +431,7 @@ async function viewTitle(type, id, alive) {
   if (!alive()) return;
   const m = norm(en, type);
   if (!en.offline) { ukName(m, { ...uk, original_language: en.original_language }); write('kino_uk', ukNames); }
+  if (type === 'tv' && !en.offline) { setAir(id, en); saveNews(); }
   if (type === 'tv') { m.seasons = seasonsOf(en); if (en.status) m.end = isEnded(en); }
   if (db.items[keyOf(m)] && !en.offline) update(m, () => {}, false);
   const cur = () => db.items[keyOf(m)] || { lists: [], seen: {} };
@@ -685,6 +686,21 @@ function waits(i) {
   const a = news.air[i.id], n = nextEp(i);
   return a && n && (n[0] > a[0] || (n[0] === a[0] && n[1] > a[1])) ? a : null;
 }
+// Остання серія, що вийшла, і дата наступної. Без цього не зрозуміти, чи є що додивлятися.
+const setAir = (id, d, to = news.air) => { const l = d.last_episode_to_air; to[id] = [l?.season_number || 0, l?.episode_number || 0, d.next_episode_to_air?.air_date || '']; };
+// Дочитуємо дати одразу для серіалів, яких загальна перевірка ще не бачила або в яких серія мала вийти після неї.
+const airAsked = new Set();
+async function loadAir(list) {
+  const old = (i) => { const a = news.air[i.id]; return !a || (a[2] && a[2] <= today()); };
+  const need = list.filter((i) => i.type === 'tv' && nextEp(i) && old(i) && !airAsked.has(i.id + today()));
+  if (!need.length || !keys.tmdb) return false;
+  let changed = false;
+  await pool(need, 6, async (i) => {
+    try { const d = await tmdb('/tv/' + i.id, { language: 'en-US' }); setAir(i.id, d); airAsked.add(i.id + today()); changed = true; } catch { /* спробуємо наступного разу */ }
+  });
+  if (changed) saveNews();
+  return changed;
+}
 let looking = null;
 function refreshNews(force = false) {
   if (looking) return looking;
@@ -692,13 +708,13 @@ function refreshNews(force = false) {
   if (!keys.tmdb || !list.length || (!force && news.v === 2 && Date.now() - news.at < 12 * 36e5)) return Promise.resolve(false);
   if (force) memo.clear();
   looking = (async () => {
-    const ev = [], air = {}; let bad = 0, changed = false;
+    const ev = [], air = { ...news.air }; let bad = 0, changed = false;
     await pool(list, 6, async (i) => {
       try {
         const d = await tmdb(newsPath(i), i.type === 'movie' ? {} : { language: 'en-US' });
         ev.push(...newsFor(i, d, region));
         if (i.type !== 'tv') return;
-        const l = d.last_episode_to_air; if (l) air[i.id] = [l.season_number, l.episode_number, d.next_episode_to_air?.air_date || ''];
+        setAir(i.id, d, air);
         const s = seasonsOf(d), cur = db.items[keyOf(i)];
         if (cur && s.length && JSON.stringify(s) !== JSON.stringify(cur.seasons)) { cur.seasons = s; changed = true; }
         if (cur && d.status && cur.end !== isEnded(d)) { cur.end = isEnded(d); changed = true; }
@@ -706,6 +722,7 @@ function refreshNews(force = false) {
     });
     if (bad > list.length / 2) return false;
     if (changed) save();
+    for (const id in air) if (!db.items['tv:' + id]) delete air[id];
     news = { v: 2, at: Date.now(), ev, air, seen: news.seen.filter((k) => ev.some((e) => e.key === k)) }; saveNews(); drawBell();
     return true;
   })().finally(() => { looking = null; });
@@ -764,7 +781,7 @@ function viewWatch(alive) {
   if (!myServices().length) ws.only = false;
   const keep = () => write('kino_watch', { kind: ws.kind, tag: ws.tag, only: ws.only });
   app.innerHTML = `<div class="row"><div class="seg grow" role="group" aria-label="Що показувати"><button data-kind="tv"></button><button data-kind="movie"></button></div><a class="icon" id="bell" href="#/news" aria-label="Новинки">${svg(I.bell)}</a></div>
-    <section id="cont" class="part"></section><section id="new" class="part"></section><section id="rec" class="part"></section><section id="rest" class="part"></section>`;
+    <section id="cont" class="part"></section><section id="wait" class="part"></section><section id="new" class="part"></section><section id="rec" class="part"></section><section id="rest" class="part"></section>`;
   drawBell();
 
   // Продовжити: серіали з наступною серією або фільми, які ви почали.
@@ -813,11 +830,13 @@ function viewWatch(alive) {
     box.dataset.step = best.s + 1; badges(box);
   };
   const drawRest = (g) => {
-    const part = (h, a) => (a.length ? `<details><summary>${h}: ${a.length}</summary><div class="stack" style="gap:16px;padding-top:12px">${a.map(seriesLine).join('')}</div></details>` : '');
-    $('#rest').innerHTML = ws.kind === 'tv' ? part('Чекаю на продовження', g.wait) + part('Завершені', g.done) + part('Оцінені без серій', g.rated) + part('Кинуті', g.quit) : '';
+    const open = new Set([...app.querySelectorAll('#wait details[open], #rest details[open]')].map((x) => x.dataset.h)); // після оновлення лишаємо розгорнутим
+    const part = (h, a) => (a.length ? `<details data-h="${h}"${open.has(h) ? ' open' : ''}><summary>${h}: ${a.length}</summary><div class="stack" style="gap:16px;padding-top:12px">${a.map(seriesLine).join('')}</div></details>` : '');
+    $('#wait').innerHTML = ws.kind === 'tv' ? part('Чекаю на продовження', g.wait) : '';
+    $('#rest').innerHTML = ws.kind === 'tv' ? part('Завершені', g.done) + part('Оцінені без серій', g.rated) + part('Кинуті', g.quit) : '';
   };
   const draw = (rec = true) => { if (!alive()) return; const g = groups(); drawTop(g); drawNew(g); drawRest(g); if (rec) drawRec(); };
-  const load = () => { const g = groups(), list = [...g.go, ...g.started, ...g.fresh[ws.kind]]; ready = list.every((i) => facts[keyOf(i)]); return loadFacts(list).then(() => { ready = true; draw(false); }); };
+  const load = () => { const g = groups(), list = [...g.go, ...g.started, ...g.fresh[ws.kind]]; ready = list.every((i) => facts[keyOf(i)]); loadAir([...g.go, ...g.wait]).then((ok) => { if (ok) draw(false); }); return loadFacts(list).then(() => { ready = true; draw(false); }); };
 
   app.onclick = (e) => {
     if (!$('#cont')) { app.onclick = null; return; }
