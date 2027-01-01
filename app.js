@@ -1,7 +1,7 @@
 'use strict';
 /* Кінощоденник. Оцінки, списки та ключі зберігаються лише у цьому браузері (localStorage). */
 
-const VERSION = '29';
+const VERSION = '30';
 const $ = (s, el = document) => el.querySelector(s);
 const app = $('#app'), dlg = $('#dlg');
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -919,7 +919,7 @@ function viewSettings(first = false) {
     <form id="kf" class="stack" style="gap:12px;max-width:560px"><label class="stack">Ключ TMDB<input type="password" name="tmdb" autocomplete="off" spellcheck="false" value="${esc(keys.tmdb)}"></label><p id="st-tmdb" class="mu" role="status"></p><a href="https://www.themoviedb.org/settings/api" target="_blank" rel="noopener" class="link" style="display:flex;align-items:center">Отримати ключ TMDB</a>
     <label class="stack">Ключ OMDb<input type="password" name="omdb" autocomplete="off" spellcheck="false" value="${esc(keys.omdb)}"></label><p id="st-omdb" class="mu" role="status"></p><a href="https://www.omdbapi.com/apikey.aspx" target="_blank" rel="noopener" class="link" style="display:flex;align-items:center">Отримати ключ OMDb</a>
     <button class="btn p">Зберегти ключі</button><p class="mu">Ключі зберігаються лише в цьому браузері й надсилаються тільки до TMDB та OMDb.</p></form>
-    ${first ? '' : `<section id="drive" class="stack" style="gap:12px;max-width:560px"></section><h2>Сервіси</h2><a class="btn" style="max-width:560px" href="#/services">Мої сервіси: ${myServices().length ? 'змінити' : 'вибрати'}</a><h2>Перенесення</h2><a class="btn" style="max-width:560px" href="#/import">Перенести з Kinorium</a><h2>Копія у файл</h2><p class="mu">Оцінки зберігаються в цьому браузері. Якщо очистити його дані, вони зникнуть. Ключі до копії не потрапляють.</p>
+    ${first ? '' : `<section id="drive" class="stack" style="gap:12px;max-width:560px"></section><h2>Сервіси</h2><a class="btn" style="max-width:560px" href="#/services">Мої сервіси: ${myServices().length ? 'змінити' : 'вибрати'}</a><h2>Копія у файл</h2><p class="mu">Оцінки зберігаються в цьому браузері. Якщо очистити його дані, вони зникнуть. Ключі до копії не потрапляють.</p>
     <div class="two" style="max-width:560px"><button class="btn" id="exp">Зберегти копію</button><button class="btn" id="imp">Відновити</button></div><input type="file" id="file" accept="application/json,.json" hidden>`}
     <h2>Про застосунок</h2><p class="mu">Версія ${VERSION}.<br>Дані та постери: TMDB. Оцінки IMDb: через OMDb. Де подивитися: JustWatch.<br><span lang="en">This product uses the TMDB API but is not endorsed or certified by TMDB.</span></p>`;
   const mark = (id, bad, good) => { const p = $(id); if (!p) return; p.textContent = bad || good; p.style.color = bad ? '#FF9B8F' : 'var(--ok)'; };
@@ -992,6 +992,7 @@ function sync(last = false) {
       const before = JSON.stringify([db.items, db.lists, db.people, db.prefs]);
       db = mergeData(db, got); store();
       drive.time = lastSync = Date.now(); drive.error = '';
+      setEvening();
       if (before !== JSON.stringify([db.items, db.lists, db.people, db.prefs]) && !dlg.open && (!location.hash || /^#\/(diary|series|lists|year|list|$)/.test(location.hash))) { const y = scrollY; route(); scrollTo(0, y); }
       return true;
     } catch (e) {
@@ -1018,16 +1019,25 @@ function confirmRestore(d) {
 }
 const copy = async (t, ok) => { try { await navigator.clipboard.writeText(t); toast(ok); } catch { ask(`<h2>Скопіюйте текст</h2><textarea readonly rows="8" style="width:100%">${esc(t)}</textarea><button class="btn p">Готово</button>`, () => {}); } };
 
+// Вечірню копію робить сам скрипт за розкладом. Старіша версія скрипта цього не вміє, тоді просимо його оновити.
+let nightTried = false;
+async function setEvening() {
+  if (nightTried || drive.night === 'on') return;
+  nightTried = true;
+  try { await callDrive('evening', { tz: Intl.DateTimeFormat().resolvedOptions().timeZone }); drive.night = 'on'; } catch (e) { drive.night = /: action$/.test(e.message) ? 'old' : ''; }
+  saveDrive(); drawDrive();
+}
+async function copyScript() {
+  if (!drive.secret) { drive.secret = rnd(40); saveDrive(); }
+  try { const r = await fetch('drive_backup.gs.txt'); const x = await fetch('news.js'); if (!r.ok || !x.ok) throw 0; const extra = await x.text(); copy((await r.text()).replace('__SECRET__', drive.secret) + '\n' + extra.replace("'use strict';\n", ''), 'Скрипт скопійовано'); } catch { toast('Не вдалося завантажити скрипт. Спробуйте ще раз.'); }
+}
 function drawDrive(note = '') {
   const box = $('#drive'); if (!box) return;
   if (!drive.on) {
     box.innerHTML = `<h2>Google Drive і нагадування</h2><p class="mu">Синхронізація телефону й комп'ютера, щоденні копії та листи про новинки. Один раз налаштуйте свій скрипт Google. Зручніше робити це на комп'ютері.</p>
       <ol class="soft"><li>Скопіюйте скрипт кнопкою нижче.</li><li>Відкрийте <a href="https://script.google.com/home/projects/create" target="_blank" rel="noopener">новий проєкт Apps Script</a>, замініть увесь текст на скопійований і збережіть.</li><li>Deploy, New deployment, тип Web app. Execute as: Me. Who has access: Anyone.</li><li>Підтвердьте доступ і скопіюйте адресу Web app, що закінчується на /exec.</li><li>Вставте її тут.</li></ol>
       <button class="btn" id="gs">Скопіювати скрипт</button><form id="df" class="stack" style="gap:12px"><label class="stack">Адреса скрипта або код підключення з іншого пристрою<input type="password" name="url" autocomplete="off" spellcheck="false" required></label><button class="btn p">Підключити</button></form><p id="dn" role="status" style="color:#FF9B8F">${esc(note)}</p>`;
-    $('#gs').onclick = async () => {
-      if (!drive.secret) { drive.secret = rnd(40); saveDrive(); }
-      try { const r = await fetch('drive_backup.gs.txt'); const x = await fetch('news.js'); if (!r.ok || !x.ok) throw 0; const extra = await x.text(); copy((await r.text()).replace('__SECRET__', drive.secret) + '\n' + extra.replace("'use strict';\n", ''), 'Скрипт скопійовано'); } catch { toast('Не вдалося завантажити скрипт. Спробуйте ще раз.'); }
-    };
+    $('#gs').onclick = copyScript;
     $('#df').onsubmit = async (e) => {
       e.preventDefault();
       const [url, code] = new FormData(e.target).get('url').trim().split('#'), secret = code || drive.secret, b = $('button', e.target);
@@ -1036,14 +1046,18 @@ function drawDrive(note = '') {
       b.disabled = true; b.textContent = 'Перевіряю...';
       try {
         const r = await callDrive('ping', {}, { url, secret });
-        drive = { ...drive, url, secret, on: true, path: r.path, error: '' }; saveDrive();
+        drive = { ...drive, url, secret, on: true, path: r.path, error: '', night: '' }; nightTried = false; saveDrive();
         await sync(); drawDrive(); toast('Google Drive підключено');
       } catch (err) { drawDrive(err.message); }
     };
     return;
   }
-  box.innerHTML = `<h2>Google Drive</h2><p class="mu">${drive.time ? 'Синхронізовано: ' + esc(new Date(drive.time).toLocaleString('uk-UA', { dateStyle: 'long', timeStyle: 'short' })) : 'Ще не синхронізовано.'}<br>Папка: ${esc(drive.path)}<br>Зміни надсилаються одразу, за кожен день залишається окрема копія.</p>${drive.error ? `<p style="color:#FF9B8F">${esc(drive.error)}</p>` : ''}
+  box.innerHTML = `<h2>Google Drive</h2><p class="mu">${drive.time ? 'Синхронізовано: ' + esc(new Date(drive.time).toLocaleString('uk-UA', { dateStyle: 'long', timeStyle: 'short' })) : 'Ще не синхронізовано.'}<br>Папка: ${esc(drive.path)}<br>Зміни надсилаються одразу.${drive.night === 'on' ? '<br>Щовечора після 21:00 зберігається окрема копія.' : ''}</p>${drive.night === 'old' ? `<div class="note stack" style="gap:10px"><b>Щоб увімкнути копію щовечора, оновіть скрипт</b><ol class="soft" style="margin:0;padding-left:20px"><li>Скопіюйте новий скрипт кнопкою нижче.</li><li>Відкрийте свій проєкт на <a href="https://script.google.com/home" target="_blank" rel="noopener">script.google.com</a>, замініть увесь текст і збережіть.</li><li>Deploy, Manage deployments, олівець, Version: New version, Deploy. Адреса не зміниться.</li><li>Поверніться сюди й натисніть "Перевірити".</li></ol><div class="two"><button class="btn" id="gs2">Скопіювати скрипт</button><button class="btn" id="gcheck">Перевірити</button></div></div>` : ''}${drive.error ? `<p style="color:#FF9B8F">${esc(drive.error)}</p>` : ''}
     <div class="two"><button class="btn" id="dnow">Синхронізувати</button><button class="btn" id="dget">Відновити з Drive</button></div><button class="link" id="dcode">Скопіювати код для іншого пристрою</button><h2>Нагадування на пошту</h2><p class="mu">Щоранку скрипт перевіряє новинки і надсилає лист, якщо вийшла серія, цифровий реліз або фільм вашого режисера. Для цього ключ TMDB зберігається у вашому скрипті.</p><div class="two"><button class="btn${drive.mail ? '' : ' p'}" id="mon">${drive.mail ? 'Вимкнути листи' : 'Увімкнути листи'}</button><button class="btn" id="mtest"${drive.mail ? '' : ' disabled'}>Тестовий лист</button></div><button class="link" id="doff">Від'єднати Google Drive</button>`;
+  if ($('#gs2')) {
+    $('#gs2').onclick = copyScript;
+    $('#gcheck').onclick = async (e) => { e.target.disabled = true; nightTried = false; await setEvening(); drawDrive(); toast(drive.night === 'on' ? 'Вечірню копію ввімкнено' : drive.night === 'old' ? 'Ще працює стара версія. Перевірте крок 3.' : 'Google Drive не відповів. Спробуйте ще раз.'); };
+  }
   $('#mon').onclick = async (e) => {
     e.target.disabled = true; const on = !drive.mail;
     try { if (on) await sync(); await syncMail(on); drive.mail = on; saveDrive(); toast(on ? 'Листи ввімкнено' : 'Листи вимкнено'); } catch (x) { toast(x.message); }

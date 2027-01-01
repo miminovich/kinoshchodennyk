@@ -26,6 +26,7 @@ function handle(q) {
   if (q.action === 'ping') { folder(); return { ok: true, path: PATH.join('/') }; }
   if (q.action === 'list') return { ok: true, files: names() };
   if (q.action === 'notify') return setNotify(q);
+  if (q.action === 'evening') return setEvening(q);
   if (q.action === 'test') { sendMail('Кінощоденник: тестовий лист', '<p>Нагадування працюють. Нові серії та цифрові релізи перевіряються щоранку.</p>'); return { ok: true }; }
   if (q.action === 'sync') return sync(q);
   if (q.action === 'get') {
@@ -47,6 +48,35 @@ function sync(q) {
   return { ok: true, data: text };
 }
 function put(file, name, text) { if (file) file.setContent(text); else folder().createFile(name, text, 'application/json'); }
+
+/* ---------- Вечірня копія ---------- */
+
+const EVENING_HOUR = 21;
+// Вмикає щоденну копію після 21:00, навіть якщо застосунок того дня не відкривали.
+function setEvening(q) {
+  const tz = String(q.tz || 'Europe/Madrid');
+  Utilities.formatDate(new Date(), tz, 'yyyyMMdd');
+  ScriptApp.getProjectTriggers().forEach(function (t) { if (t.getHandlerFunction() === 'evening') ScriptApp.deleteTrigger(t); });
+  PropertiesService.getScriptProperties().setProperty('TZ_COPY', tz);
+  ScriptApp.newTrigger('evening').timeBased().atHour(EVENING_HOUR).everyDays(1).inTimezone(tz).create();
+  return { ok: true, hour: EVENING_HOUR };
+}
+
+function evening() {
+  const lock = LockService.getScriptLock();
+  lock.waitLock(20000);
+  try {
+    const file = find(SYNC);
+    if (!file) return;
+    const text = file.getBlob().getDataAsString('UTF-8'), data = JSON.parse(text);
+    if (!data || data.v !== 1 || !data.items) throw new Error('Пошкоджений файл синхронізації, копію не збережено');
+    const tz = PropertiesService.getScriptProperties().getProperty('TZ_COPY') || 'Europe/Madrid';
+    const name = 'kinoshchodennyk_' + Utilities.formatDate(new Date(), tz, 'yyyyMMdd') + '.json';
+    put(find(name), name, text);
+  } finally {
+    lock.releaseLock();
+  }
+}
 
 function folder() {
   let f = DriveApp.getRootFolder();

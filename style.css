@@ -51,3 +51,4 @@ dialog{width:min(420px,calc(100vw - 32px));padding:20px;border:0;border-radius:1
 @media(min-width:900px){nav{right:auto;top:0;width:76px;grid-template-columns:1fr;align-content:center}main{padding-left:96px;padding-bottom:40px}.grid{grid-template-columns:repeat(auto-fill,minmax(120px,1fr))}#toast{bottom:24px}}
 .nm{display:contents}.four{display:grid;grid-template-columns:repeat(4,1fr);gap:8px}.four .chip{padding:0 4px}.low{height:36px;padding:0 10px;font-size:14px}.tools{gap:6px;flex-wrap:wrap}.tools .reg{margin-left:auto}
 #want[style*=none]+.btn{grid-column:1/-1}
+.note .btn{background:#35383B}
