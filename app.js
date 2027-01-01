@@ -1,7 +1,7 @@
 'use strict';
 /* Кінощоденник. Оцінки, списки та ключі зберігаються лише у цьому браузері (localStorage). */
 
-const VERSION = '31';
+const VERSION = '32';
 const $ = (s, el = document) => el.querySelector(s);
 const app = $('#app'), dlg = $('#dlg');
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -832,8 +832,10 @@ function viewWatch(alive) {
   const drawRest = (g) => {
     const open = new Set([...app.querySelectorAll('#wait details[open], #rest details[open]')].map((x) => x.dataset.h)); // після оновлення лишаємо розгорнутим
     const part = (h, a) => (a.length ? `<details data-h="${h}"${open.has(h) ? ' open' : ''}><summary>${h}: ${a.length}</summary><div class="stack" style="gap:16px;padding-top:12px">${a.map(seriesLine).join('')}</div></details>` : '');
-    $('#wait').innerHTML = ws.kind === 'tv' ? part('Чекаю на продовження', g.wait) : '';
-    $('#rest').innerHTML = ws.kind === 'tv' ? part('Завершені', g.done) + part('Оцінені без серій', g.rated) + part('Кинуті', g.quit) : '';
+    // Угорі лише те, що вийде за найближчий місяць. Пізніші та без дати окремо внизу.
+    const soon = (i) => { const d = news.air[i.id]?.[2]; return !!d && d <= shift(30); };
+    $('#wait').innerHTML = ws.kind === 'tv' ? part('Чекаю на продовження', g.wait.filter(soon)) : '';
+    $('#rest').innerHTML = ws.kind === 'tv' ? part('Вийдуть пізніше', g.wait.filter((i) => !soon(i))) + part('Завершені', g.done) + part('Оцінені без серій', g.rated) + part('Кинуті', g.quit) : '';
   };
   const draw = (rec = true) => { if (!alive()) return; const g = groups(); drawTop(g); drawNew(g); drawRest(g); if (rec) drawRec(); };
   const load = () => { const g = groups(), list = [...g.go, ...g.started, ...g.fresh[ws.kind]]; ready = list.every((i) => facts[keyOf(i)]); loadAir([...g.go, ...g.wait]).then((ok) => { if (ok) draw(false); }); return loadFacts(list).then(() => { ready = true; draw(false); }); };
