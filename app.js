@@ -1,7 +1,7 @@
 'use strict';
 /* Кінощоденник. Оцінки, списки та ключі зберігаються лише у цьому браузері (localStorage). */
 
-const VERSION = '32';
+const VERSION = '33';
 const $ = (s, el = document) => el.querySelector(s);
 const app = $('#app'), dlg = $('#dlg');
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -551,6 +551,8 @@ function nextEp(i) {
   for (const [n, count] of i.seasons || []) for (let e = 1; e <= count; e++) if (!i.seen?.[n]?.includes(e)) return [n, e];
   return null;
 }
+// Чекаємо продовження: TMDB вважає серіал живим або ви самі позначили закінчений (hope = скільки сезонів тоді було).
+const awaits = (i) => !i.mute && (i.end === false || i.hope >= (i.seasons || []).length);
 // Переглянуто все, що вже вийшло.
 const allSeen = (i) => seenCount(i) > 0 && (!nextEp(i) || !!waits(i));
 // Назви серій: англомовні серіали англійською, решта перекладом з оригіналом у дужках.
@@ -577,17 +579,20 @@ function episodes(m, cur, alive, changed) {
     const i = { ...cur(), seasons: m.seasons }, nx = nextEp(i), seen = i.seen?.[season] || [];
     const list = info.length ? info.map((e) => [e.episode_number, e.name, e.air_date, e.own]) : Array.from({ length: m.seasons.find((s) => s[0] === season)[1] }, (_, k) => [k + 1, '', '']);
     const all = seen.length > 0 && list.every(([e, , air]) => seen.includes(e) || (air && air > today()));
+    const full = allSeen(i), wait = awaits({ ...i, end: !!m.end }), date = news.air[m.id]?.[2] || '';
     box.innerHTML = `<div class="row sb"><h2>Серії</h2><span class="${i.drop ? 'mu' : 'ac'}">${i.drop ? 'Кинув' : 'Переглянуто'} ${seenCount(i)} з ${plural(total(i), 'серії', 'серій', 'серій')}</span></div>
       <div class="chips">${m.seasons.map(([s]) => `<button class="chip" data-s="${s}" aria-pressed="${s === season}">Сезон ${s}</button>`).join('')}</div>
-      <div class="row acts"><button class="link" id="whole">${all ? 'Зняти позначки' : 'Позначити весь сезон'}</button>${db.items[keyOf(m)] && !m.end && !i.drop ? `<button class="link" id="mute">${i.mute ? 'Стежити' : 'Не стежити'}</button>` : ''}</div>
+      <div class="row acts"><button class="link" id="whole">${all ? 'Зняти позначки' : 'Позначити весь сезон'}</button>${db.items[keyOf(m)] && !i.drop && (full || !m.end) ? `<button class="link" id="mute">${full ? (wait ? 'Не чекати' : 'Чекаю продовження') : i.mute ? 'Стежити' : 'Не стежити'}</button>` : ''}</div>
+      ${full && wait && !i.drop ? `<p class="mu">Чекаю на продовження: ${date > today() ? day(date) : 'дати ще немає'}</p>` : ''}
       <div class="list">${list.map(([e, name, air, own]) => {
         const done = seen.includes(e), soon = !done && air && air > today();
         const plain = !name || /^(Серія|Епізод|Episode) \d+$/i.test(name);
         return `<button class="line" data-e="${e}" aria-pressed="${done}"><span>${plain ? 'Серія ' + e : e + '. ' + esc(name) + (own ? ` <span class="mu">(${esc(own)})</span>` : '')}</span><small style="color:var(--${done ? 'ok' : nx && nx[0] === season && nx[1] === e ? 'ac' : 'mu'})">${done ? 'Переглянуто' : soon ? 'Вийде ' + esc(air.split('-').reverse().join('.')) : nx && nx[0] === season && nx[1] === e ? 'Наступна' : 'Не бачив'}</small></button>`;
       }).join('')}</div>`;
     $('#mute')?.addEventListener('click', () => {
-      const off = !cur().mute; update(m, (x) => { if (off) x.mute = true; else delete x.mute; }); draw();
-      toast(off ? 'Нагадувань про цей серіал не буде' : 'Нагадаємо про нові серії'); if (!off) refreshNews(true);
+      const off = full ? wait : !cur().mute;
+      update(m, (x) => { delete x.hope; if (!off) { delete x.mute; if (m.end) x.hope = m.seasons.length; } else if (!m.end) x.mute = true; }); draw();
+      toast(off ? 'Нагадувань про цей серіал не буде' : full ? 'Чекаємо. Нагадаємо, коли вийде новий сезон' : 'Нагадаємо про нові серії'); if (!off) refreshNews(true);
     });
     box.querySelectorAll('[data-s]').forEach((b) => { b.onclick = () => { season = +b.dataset.s; draw(); }; });
     const set = (f) => { update(m, (x) => { x.seen = { ...x.seen, [season]: f(x.seen?.[season] || []).sort((a, b) => a - b) }; if (seenCount(x) > seenCount(cur())) { x.want = false; delete x.drop; unNo(x); } }); changed(); draw(); };
@@ -759,11 +764,11 @@ const dative = { tv: 'серіалу', movie: 'фільму' };
 
 function seriesLine(i) {
   const n = nextEp(i), s = seenCount(i), t = total(i), w = waits(i);
-  return `<a class="day" href="${href(i)}">${pic(i, 154)}<span class="stack grow" style="gap:2px">${names(i)}<span class="mu">${!s ? 'Серії не позначено' : i.drop ? 'Остання: ' + lastSeen(i) : w ? (w[2] ? 'Наступна серія: ' + day(w[2]) : 'Дати ще немає') : n ? `Далі: сезон ${n[0]}, серія ${n[1]}` : i.end === false && !i.mute ? 'Дати ще немає' : 'Усе переглянуто'}</span>${t ? `<span class="mu">${s} з ${plural(t, 'серії', 'серій', 'серій')}</span>` : ''}</span>${i.score ? `<span class="score">${i.score}</span>` : ''}</a>`;
+  return `<a class="day" href="${href(i)}">${pic(i, 154)}<span class="stack grow" style="gap:2px">${names(i)}<span class="mu">${!s ? 'Серії не позначено' : i.drop ? 'Остання: ' + lastSeen(i) : w ? (w[2] ? 'Наступна серія: ' + day(w[2]) : 'Дати ще немає') : n ? `Далі: сезон ${n[0]}, серія ${n[1]}` : awaits(i) ? 'Дати ще немає' : 'Усе переглянуто'}</span>${t ? `<span class="mu">${s} з ${plural(t, 'серії', 'серій', 'серій')}</span>` : ''}</span>${i.score ? `<span class="score">${i.score}</span>` : ''}</a>`;
 }
 function groups() {
   const tv = items((i) => i.type === 'tv' && !isNo(i)), next = (i) => news.air[i.id]?.[2] || '9999';
-  const live = tv.filter((i) => !i.drop && seenCount(i)), more = (i) => !i.mute && (waits(i) || (!nextEp(i) && i.end === false));
+  const live = tv.filter((i) => !i.drop && seenCount(i)), more = (i) => !i.mute && (waits(i) || (!nextEp(i) && awaits(i)));
   return {
     go: live.filter((i) => nextEp(i) && !waits(i)).sort((a, b) => (b.u || 0) - (a.u || 0)),
     wait: live.filter(more).sort((a, b) => next(a).localeCompare(next(b))),
@@ -927,7 +932,7 @@ function validBackup(d) {
       type: i.type, id: i.id, t: String(i.t || ''), en: String(i.en || ''), year: String(i.year || ''), poster: String(i.poster || ''), want: !!i.want,
       score: Number.isInteger(i.score) && i.score >= 1 && i.score <= 10 ? i.score : 0, date: /^\d{4}-\d\d-\d\d$/.test(i.date) ? i.date : '', lists: (Array.isArray(i.lists) ? i.lists : []).map((x) => String(x).replace(/[^\w]/g, '')), seen
     };
-    o.u = stampOf(i.u); if (o.want && i.w) o.w = stampOf(i.w); if (i.old) o.old = true; if (i.mute) o.mute = true; if (i.drop) o.drop = true; if (i.start) o.start = true; if (typeof i.end === 'boolean') o.end = i.end; if (i.note) o.note = String(i.note).slice(0, 2000);
+    o.u = stampOf(i.u); if (o.want && i.w) o.w = stampOf(i.w); if (i.old) o.old = true; if (i.mute) o.mute = true; if (i.hope > 0) o.hope = Math.min(99, Math.floor(i.hope)); if (i.drop) o.drop = true; if (i.start) o.start = true; if (typeof i.end === 'boolean') o.end = i.end; if (i.note) o.note = String(i.note).slice(0, 2000);
     if (Array.isArray(i.again) && i.again.length) o.again = i.again.filter((x) => /^\d{4}-\d\d-\d\d$/.test(x));
     if (Array.isArray(i.seasons)) o.seasons = i.seasons.filter((s) => Array.isArray(s) && s.every(Number.isInteger));
     out.items[keyOf(o)] = o;
